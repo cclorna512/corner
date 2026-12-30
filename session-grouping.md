@@ -1,7 +1,5 @@
 # What each pet represents
 
-Current decision · 27 December 2026
-
 **Keep the pet stable when conversations change folders.** A pet represents an independent local session when we can identify one. For ChatGPT and VS Code extension conversations sharing a server, one pet shows that server’s combined usage. Terminal clients each keep their own pet. Folder names help explain the work in the inspector. They never cause pets to split, merge or change identity.
 
 ## Grouping and labels
@@ -67,8 +65,3 @@ In a [single-terminal test](docs/verification.md#sample-checks), the server was 
 In the [two-conversation VS Code test](docs/verification.md#sample-checks), two Python workers held about **293 MiB** in one folder and **388 MiB** in another. Their server and helpers accounted for another **142 MiB** in one sample. The panel showed one **VS Code** pet at **823 MiB**. The inspector showed both workers separately.
 
 That distinction still works if both commands move into the same folder. Their PIDs remain distinct, but the folder alone can no longer tell us which conversation owns each worker.
-
-## Questions for the next review
-
-- Can Codex reliably link a conversation to a worker’s PID and start time, including concurrent commands in the same folder, without reading prompts or transcripts?
-- If that becomes possible, how should we show shared server costs and handle missing ownership data without making pets appear, disappear or change identity mid-session?

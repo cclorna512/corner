@@ -4,14 +4,19 @@
 
 ## Measurement limits
 
+- A sleeping pet can hold substantial memory. Recently quiet means local activity settled. A remote model may still be working.
+- The agent total counts hidden sessions, shared server overhead and unmatched workers once each. The Mac total uses different counters. A delayed child exit can make a single CPU reading exceed the Mac estimate. Hover for the observed and uncertain portions. Only observed CPU can trigger amber in this comparison, a pet, a hidden row or the hidden total.
+- A process that leaves its launcher before the first sample may be missed. Folder and process group matches are estimates. Docker's virtual machine and activities inside containers are outside the total.
+- VS Code and ChatGPT can share a server across conversations. A host pet can cover several conversations.
+- A long pause in the interface can delay sampling. After a gap over three seconds, the CPU baseline resets and the first reading shows **—**. Work entirely inside that gap can be missed.
+- After a Codex terminal reconnect, the first interrupted interval has no server rate. If the process list briefly omits the server, Agent Corner checks its identity directly. If it cannot verify the same live parent, it discards the previous balance. Later child CPU can then be counted again. A real terminal restart under load still needs verification.
+
+## CPU accounting checks for contributors
+
 - Give a collector a helper with a worker and a second direct child. Collect both direct children while the helper either collects or abandons the worker. Keep an independent job on the same poll and another one on the next. Repeat with the sibling's exit already visible and with the input order reversed. Compare both CPU and elapsed lifetime.
 - Make two workers' final counters unreadable. Return the exit records one at a time. The separate CPU seconds may only increase by the amount the matching records prove. A later real wait must not repeat that work.
 - Start a worker while the process list is being read and hide a sibling's counters for a poll. Check that both workers' verified CPU survives. Repeat with the parent or new worker unreadable instead. For those cases require matching identities and parentage on the next clean poll. Try a changed PID, a moved child, a reset and two consecutive missing samples.
-- A long pause in the interface can delay sampling. After a gap over three seconds, the CPU baseline resets and the first reading shows **—**. Work entirely inside that gap can be missed.
-- A sleeping pet can hold substantial memory. Recently quiet means local activity settled. A remote model may still be working.
-- The agent total counts hidden sessions, shared server overhead and unmatched workers once each. The Mac total uses different counters. A delayed child exit can make a single CPU reading exceed the Mac estimate. Hover for the observed and uncertain portions. Only observed CPU can trigger amber in this comparison, a pet, a hidden row or the hidden total.
 - Interrupt a peer's readings while a worker starts and exits. After reading the whole tree again, count each payment once. Check the following independent job. Delayed CPU that reaches the parent in the latest interval can appear with **≈** and **\***. CPU spanning missed readings appears separately in CPU-seconds in the details and contributes nothing to current load. A failed identity check or wake breaks recovery.
-- After a Codex terminal reconnect, the first interrupted interval has no server rate. If the process list briefly omits the server, Agent Corner checks its identity directly. If it cannot verify the same live parent, it discards the previous balance. Later child CPU can then be counted again. A real terminal restart under load still needs verification.
 - A parent can collect another job while an earlier worker is still waiting. Corner checks the child's exit record after reading the parent. An exit record with a verified start time lets unrelated work count without using the earlier worker's payment. A stale counter alone cannot establish that order.
 - Vary which siblings a helper collects. Check that their combined deduction fits the helper’s final counters and that its own final CPU survives. Move a wait between the parent and worker reads. Repeat with no final record, stale counters, a reused PID and a delayed matching record. Previously excluded work must never produce a new spike.
 - If a launcher disappeared, its parent's CPU and collected lifetimes can rule out a wait that could not have fit. Several orders can still fit the same totals. Corner keeps the conservative amount and marks unresolved transfers with **\***. That reading cannot establish quiet. A worker that escapes before Corner sees the change can still be missed.
@@ -20,8 +25,6 @@
 - Hide the worker from both lists for one poll. If a newly born direct helper was verified in a clean Claude or Codex terminal interval, its first live worker can qualify on the next poll. Check that only the guaranteed share enters the rate. Repeat after a change of parent, a service split or a reset. If both lists missed the whole branch, keep the reading incomplete.
 - Let a newly launched helper and worker run above 2% together, then drop below 1% for a poll. Verify one additional round of worker checks before both processes disappear. Test a cancellation alongside a sibling job, a normal wait and a separate job afterward. A quiet launch, direct workers alone and a wake must not extend sampling.
 - In two Codex terminals, start a server worker during enumeration. Check the inspector, hidden help text and accessibility descriptions for each terminal. Only the affected share should show the startup warning. Repeat with no matching folder.
-- A process that leaves its launcher before the first sample may be missed. Folder and process group matches are estimates. Docker's virtual machine and activities inside containers are outside the total.
-- VS Code and ChatGPT can share a server across conversations. A host pet can cover several conversations.
 
 ## Sample checks
 

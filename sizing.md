@@ -5,7 +5,7 @@
 ## What changed
 
 - Up to 120 MiB, pets keep their old dimensions on the tested Macs.
-- In the middle range, growth is concentrated around the readings where a taller cloud could obscure the difference between it and a heavier crab. In the reported pair the crab is now 10.5% taller, up from 4.3%.
+- In the middle range, growth is concentrated around the readings where a taller cloud could obscure the difference between it and a heavier crab. For example, on a 16 GiB Mac, a 430 MiB crab is 10.5% taller than a 288 MiB cloud, up from 4.3%.
 - Above 1 GiB, each Mac spreads the remaining width across its own installed capacity. An 8 GiB pet reaches full size on an 8 GiB Mac and has room to grow on a 32 GiB Mac.
 - Amber ↑ still appears when a session exceeds 25% of installed RAM. Equality does not trigger it. This threshold flags a large individual footprint. It says nothing about system memory pressure. Hidden sessions use the same individual threshold. A hidden subtotal alone cannot trigger it.
 

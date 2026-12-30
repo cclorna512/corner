@@ -20,14 +20,14 @@ Click **−** to hide the panel. Choose **Show** from the menu bar cloud to brin
 
 ## How to read the numbers
 
-Read the three totals from left to right.
+**Example readings for a Mac with 16 GiB of RAM and eight logical cores.** Your numbers will vary.
 
-| All agents | Mac in use | Capacity |
-| --- | --- | --- |
-| 1.9 GiB | 11.8 GiB | 16 GiB |
-| 238% | 315.5% | 800% |
+| View | Agents | Mac in use | Total |
+| --- | --- | --- | --- |
+| **RAM** | 1.9 GiB | 11.8 GiB | 16 GiB |
+| **CPU** | 238% | 315.5% | 800% |
 
-The first number includes hidden sessions and shared servers. In CPU view, **100% means one logical core**, so 238% is about 2.4 cores.
+**Agents** includes hidden sessions and shared servers. **Total** is your Mac’s capacity. In CPU view, **100% means one logical core**, so 238% is about 2.4 cores.
 
 Hover for details on partial (`*`), estimated (`≈`) or unavailable (`—`) readings.
 
