@@ -20,7 +20,11 @@ See [measurement limits and checks](docs/verification.md) for what the readings 
 
 ### Install the Mac app
 
-For Apple Silicon, look for the Live app ZIP in [GitHub Releases](https://github.com/cclorna512/corner/releases). If a download is unavailable, you can build from source below. Unzip the app, move **Agent Corner.app** to Applications and open it. Quit any previous copy before upgrading.
+On Apple Silicon, download the **Agent Corner DMG** from [GitHub Releases](https://github.com/cclorna512/corner/releases). The app and disk image are signed with Developer ID and notarized by Apple.
+
+1. Quit any earlier copy of Agent Corner and open the DMG.
+2. Drag **Agent Corner** onto the **Applications** folder.
+3. Eject the disk image, then open **Agent Corner** from Applications.
 
 **Look for the small cloud in the menu bar.** The app stays out of the Dock. With no supported sessions, the cloud may be the only thing you see. Start Claude Code or Codex and give the panel up to five seconds to appear. Click a pet to inspect its processes. Click **CPU** or **RAM** to change what pet size means.
 
