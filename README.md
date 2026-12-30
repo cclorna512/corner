@@ -32,6 +32,42 @@ Runs locally on your Mac. Monitoring is read-only and needs no special permissio
 
 Start a Claude Code or Codex session to see your first pet.
 
+## How sessions are detected
+
+Agent Corner checks the path of the running program under your account. You can start a session in any project folder.
+
+For terminal sessions, it recognizes `claude` and `codex` in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, plus [specific native, Homebrew and npm installations](Sources/Discovery.swift#L109-L134). Adding a folder to `PATH` alone won’t enable detection. [Desktop and editor sessions](session-grouping.md) have separate rules.
+
+<details>
+<summary>Missing a pet? Create a symlink for a custom installation</summary>
+
+In zsh, set `target` to the full path of the **native executable** named `claude` or `codex`. For example, `~/local/bin/claude` becomes accessible through `~/.local/bin/claude`. Avoid scripts, interpreters and shared launchers.
+
+The link can change which program your shell runs. Skip this step if you need to keep using a managed launcher.
+
+```zsh
+(
+  target="$HOME/local/bin/claude"
+  agent="${target##*/}"
+  link="$HOME/.local/bin/$agent"
+
+  if [[ "$agent" != claude && "$agent" != codex ]]; then
+    echo "Choose a binary named claude or codex."
+  elif [[ -e "$link" || -L "$link" ]]; then
+    echo "Left existing $link untouched."
+  elif [[ ! -f "$target" || ! -x "$target" || -L "$target" ||
+          $(/usr/bin/file -b "$target") != Mach-O*executable* ]]; then
+    echo "Choose the native $agent executable."
+  else
+    mkdir -p "$HOME/.local/bin" && /bin/ln -sv "$target" "$link"
+  fi
+)
+```
+
+**Quit and reopen Agent Corner.** It resolves symlinks at startup. If an update moves the executable, recreate the link. To undo, remove only the symlink you created in `~/.local/bin` and restart Agent Corner.
+
+</details>
+
 ## License
 
 [AGPL-3.0-only](LICENSE) covers the entire project, including the artwork.
