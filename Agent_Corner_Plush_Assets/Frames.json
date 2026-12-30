@@ -1,0 +1,104 @@
+{
+  "images": {
+    "active": "Plush.png",
+    "neutral": "Plush.png",
+    "quiet": "Quiet.png"
+  },
+  "origin": "top-left",
+  "width": 1774,
+  "height": 887,
+  "frameUnit": "px",
+  "displayUnit": "pt",
+  "frames": [
+    {
+      "species": "crab",
+      "tint": "coral",
+      "x": 6,
+      "y": 112,
+      "w": 350,
+      "h": 258,
+      "widthAtOne": 68
+    },
+    {
+      "species": "crab",
+      "tint": "sky",
+      "x": 359,
+      "y": 112,
+      "w": 350,
+      "h": 258,
+      "widthAtOne": 68
+    },
+    {
+      "species": "crab",
+      "tint": "mint",
+      "x": 712,
+      "y": 112,
+      "w": 350,
+      "h": 258,
+      "widthAtOne": 68
+    },
+    {
+      "species": "crab",
+      "tint": "lilac",
+      "x": 1065,
+      "y": 112,
+      "w": 350,
+      "h": 258,
+      "widthAtOne": 68
+    },
+    {
+      "species": "crab",
+      "tint": "apricot",
+      "x": 1418,
+      "y": 112,
+      "w": 350,
+      "h": 258,
+      "widthAtOne": 68
+    },
+    {
+      "species": "cloud",
+      "tint": "coral",
+      "x": 6,
+      "y": 496,
+      "w": 350,
+      "h": 308,
+      "widthAtOne": 63.5
+    },
+    {
+      "species": "cloud",
+      "tint": "sky",
+      "x": 359,
+      "y": 496,
+      "w": 350,
+      "h": 308,
+      "widthAtOne": 63.5
+    },
+    {
+      "species": "cloud",
+      "tint": "mint",
+      "x": 712,
+      "y": 496,
+      "w": 350,
+      "h": 308,
+      "widthAtOne": 63.5
+    },
+    {
+      "species": "cloud",
+      "tint": "lilac",
+      "x": 1065,
+      "y": 496,
+      "w": 350,
+      "h": 308,
+      "widthAtOne": 63.5
+    },
+    {
+      "species": "cloud",
+      "tint": "apricot",
+      "x": 1418,
+      "y": 496,
+      "w": 350,
+      "h": 308,
+      "widthAtOne": 63.5
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "source": "Five-session visual reference. RAM values are the displayed amounts converted to bytes. Awake and quiet are the visible poses. No CPU values were captured.",
+  "memoryCapacityBytes": 17179869184,
+  "selectedMetric": "ram",
+  "totalMiB": 346,
+  "formattedTotal": "346 MiB / 16 GiB",
+  "sessions": [
+    {
+      "id": "cusp",
+      "name": "Cusp",
+      "agent": "Codex",
+      "species": "cloud",
+      "tint": "sky",
+      "pose": "quiet",
+      "asset": "ac_cloud_sky_quiet",
+      "ramMiB": 68,
+      "ramBytes": 71303168
+    },
+    {
+      "id": "builder",
+      "name": "builder",
+      "agent": "Claude Code",
+      "species": "crab",
+      "tint": "coral",
+      "pose": "awake",
+      "asset": "ac_crab_coral_awake",
+      "ramMiB": 111,
+      "ramBytes": 116391936
+    },
+    {
+      "id": "auditor",
+      "name": "auditor",
+      "agent": "Claude Code",
+      "species": "crab",
+      "tint": "mint",
+      "pose": "quiet",
+      "asset": "ac_crab_mint_quiet",
+      "ramMiB": 106,
+      "ramBytes": 111149056
+    },
+    {
+      "id": "corner",
+      "name": "corner",
+      "agent": "Codex",
+      "species": "cloud",
+      "tint": "lilac",
+      "pose": "awake",
+      "asset": "ac_cloud_lilac_awake",
+      "ramMiB": 38,
+      "ramBytes": 39845888
+    },
+    {
+      "id": "tmp",
+      "name": "tmp",
+      "agent": "Codex",
+      "species": "cloud",
+      "tint": "apricot",
+      "pose": "awake",
+      "asset": "ac_cloud_apricot_awake",
+      "ramMiB": 23,
+      "ramBytes": 24117248
+    }
+  ]
+}

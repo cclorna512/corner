@@ -1,0 +1,206 @@
+{
+  "synthetic": true,
+  "physicalMemoryBytes": 34359738368,
+  "activeLogicalCPUs": 12,
+  "sessions": [
+    {
+      "name": "web",
+      "agent": "Codex",
+      "species": "cloud",
+      "tint": "sky",
+      "state": "quiet",
+      "pid": 4812,
+      "ramBytes": 8053063680,
+      "cpuPercent": 0.4,
+      "expectedWidthPt": {
+        "ram": 89.8411,
+        "cpu": 44.4987
+      },
+      "processes": [
+        {
+          "name": "node",
+          "pid": 4980,
+          "ramBytes": 7301444403,
+          "cpuPercent": 0.2
+        },
+        {
+          "name": "codex",
+          "pid": 4812,
+          "ramBytes": 536870912,
+          "cpuPercent": 0.1
+        },
+        {
+          "name": "node",
+          "pid": 4861,
+          "ramBytes": 214748365,
+          "cpuPercent": 0.1
+        }
+      ]
+    },
+    {
+      "name": "cusp",
+      "agent": "Claude Code",
+      "species": "crab",
+      "tint": "coral",
+      "state": "active",
+      "pid": 4977,
+      "ramBytes": 2576980378,
+      "cpuPercent": 176,
+      "expectedWidthPt": {
+        "ram": 67.1016,
+        "cpu": 66.7301
+      },
+      "processes": [
+        {
+          "name": "rustc",
+          "pid": 5031,
+          "ramBytes": 859832320,
+          "cpuPercent": 96
+        },
+        {
+          "name": "rustc",
+          "pid": 5032,
+          "ramBytes": 639631360,
+          "cpuPercent": 72
+        },
+        {
+          "name": "cargo",
+          "pid": 4982,
+          "ramBytes": 461373440,
+          "cpuPercent": 5
+        },
+        {
+          "name": "claude",
+          "pid": 4977,
+          "ramBytes": 616143258,
+          "cpuPercent": 3
+        }
+      ]
+    },
+    {
+      "name": "docs",
+      "agent": "Claude Code",
+      "species": "crab",
+      "tint": "lilac",
+      "state": "quiet",
+      "pid": 5418,
+      "ramBytes": 536870912,
+      "cpuPercent": 0.1,
+      "expectedWidthPt": {
+        "ram": 52.2664,
+        "cpu": 47.6131
+      },
+      "processes": [
+        {
+          "name": "node",
+          "pid": 5424,
+          "ramBytes": 216006656,
+          "cpuPercent": 0
+        },
+        {
+          "name": "claude",
+          "pid": 5418,
+          "ramBytes": 320864256,
+          "cpuPercent": 0.1
+        }
+      ]
+    },
+    {
+      "name": "tests",
+      "agent": "Claude Code",
+      "species": "crab",
+      "tint": "mint",
+      "state": "quiet",
+      "pid": 5601,
+      "ramBytes": 858993459,
+      "cpuPercent": 0.2,
+      "expectedWidthPt": {
+        "ram": 54.876,
+        "cpu": 47.6261
+      },
+      "processes": [
+        {
+          "name": "pytest",
+          "pid": 5610,
+          "ramBytes": 566231040,
+          "cpuPercent": 0.1
+        },
+        {
+          "name": "claude",
+          "pid": 5601,
+          "ramBytes": 292762419,
+          "cpuPercent": 0.1
+        }
+      ]
+    },
+    {
+      "name": "api",
+      "agent": "Codex",
+      "species": "cloud",
+      "tint": "apricot",
+      "state": "active",
+      "pid": 5980,
+      "ramBytes": 1932735283,
+      "cpuPercent": 84.3,
+      "expectedWidthPt": {
+        "ram": 58.6409,
+        "cpu": 53.7525
+      },
+      "processes": [
+        {
+          "name": "python",
+          "pid": 5986,
+          "ramBytes": 1174405120,
+          "cpuPercent": 80
+        },
+        {
+          "name": "uvicorn",
+          "pid": 5985,
+          "ramBytes": 373293056,
+          "cpuPercent": 2.3
+        },
+        {
+          "name": "codex",
+          "pid": 5980,
+          "ramBytes": 385037107,
+          "cpuPercent": 2
+        }
+      ]
+    }
+  ],
+  "extraSession": {
+    "name": "sync",
+    "agent": "Codex",
+    "species": "cloud",
+    "tint": null,
+    "state": "quiet",
+    "pid": 6112,
+    "ramBytes": 8589934592,
+    "cpuPercent": 0.3,
+    "processes": [
+      {
+        "name": "node",
+        "pid": 6116,
+        "ramBytes": 8086618112,
+        "cpuPercent": 0.2
+      },
+      {
+        "name": "codex",
+        "pid": 6112,
+        "ramBytes": 503316480,
+        "cpuPercent": 0.1
+      }
+    ]
+  },
+  "expected": {
+    "visibleCount": 5,
+    "totalRamBytes": 13958643712,
+    "totalCpuPercent": 261,
+    "withExtraSession": {
+      "visibleCount": 5,
+      "hiddenCount": 1,
+      "totalRamBytes": 22548578304,
+      "totalCpuPercent": 261.3
+    }
+  }
+}
