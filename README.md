@@ -1,11 +1,14 @@
-<p align="center">
-  <img src="docs/agent-corner.gif" width="560" alt="Agent Corner demo showing a sleeping crab holding 2.4 GiB of RAM, a sparkle after activity slows, and a cloud using 230% CPU.">
-</p>
+# Agent Corner
+
+Monitor each session as a pet that grows with its RAM or CPU use. Codex is a cloud, and Claude Code is a crab. Click a pet to see its top processes.
+
+Runs locally on your Mac. Monitoring is read-only and needs no special permissions.
+
+**12.5 MB** download · **13.4 MB** app<br>
+**65 MiB** median RAM · **1.4%** of one CPU core on average in a [five-hour pre-release test](docs/guide.md#performance)
 
 <p align="center">
-  <strong>Claude Code gets a crab. Codex&nbsp;gets&nbsp;a&nbsp;cloud.</strong><br>
-  Agent Corner gives each session a pet that grows with its RAM or CPU use.<br>
-  Click a pet to see its top processes.
+  <img src="docs/agent-corner.gif" width="560" alt="Agent Corner demo showing a sleeping crab holding 2.4 GiB of RAM, a sparkle after activity slows, and a cloud using 230% CPU.">
 </p>
 
 <p align="center">
@@ -21,7 +24,7 @@
 
 ## Installation
 
-**macOS 14 or later on Apple silicon.** Monitoring is local and read-only.
+**macOS 14 or later on Apple silicon.**
 
 1. Download and open the [signed and notarized DMG](https://github.com/cclorna512/corner/releases).
 2. Drag **Agent Corner** into **Applications**, then eject the disk image.
