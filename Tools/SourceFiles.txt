@@ -85,7 +85,11 @@ Tools/Smoke.swift
 Tools/SourceFiles.txt
 Tools/WindowCheck.swift
 Tools/WorkerTiming.swift
+docs/agent-corner.gif
 docs/agent-corner.png
+docs/coding-crew.png
+docs/guide.md
+docs/how-to-read-the-corner.png
 docs/recently-quiet.gif
 docs/verification.md
 session-grouping.md
