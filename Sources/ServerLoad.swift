@@ -8,7 +8,7 @@ struct ServerLoad: Sendable {
 
     let id: ProcessID
     private let baseReadings: Readings
-    let readings: Readings
+    private(set) var readings: Readings
     let processes: [ProcessLine]
     let confirmedCPU: Double
 
@@ -60,11 +60,18 @@ struct ServerLoad: Sendable {
     }
 
     func serverOverhead(excluding workers: Self?) -> Self? {
-        let overhead = remainder(lines: processes.filter(isInfrastructure),
+        var overhead = remainder(lines: processes.filter(isInfrastructure),
                                  movedBytes: workers?.readings.ramBytes ?? 0,
                                  movedCPU: workers?.readings.cpuPercent ?? 0)
         guard (overhead.readings.ramBytes ?? 0) > 0 || (overhead.readings.cpuPercent ?? 0) > 0 ||
               overhead.readings.issues.contains(.startup) else { return nil }
+        // Only the classification is uncertain. The current measurements
+        // still count once in the total and unrelated worker splits are valid.
+        if overhead.processes.contains(where: { $0.helperUnverified == true }) {
+            overhead.readings.issues.insert(.helper)
+            overhead.readings.partialRAM = true
+            overhead.readings.partialCPU = true
+        }
         return overhead
     }
 
@@ -99,7 +106,7 @@ struct ServerLoad: Sendable {
         // A client opened in the home or temp directory doesn't own its subtree.
         func owner(of line: ProcessLine) -> Int? {
             guard !isInfrastructure(line) else { return nil }
-            if clients.count == 1 { return first }
+            if clients.count == 1 && !sessions[first].suffixOnly { return first }
             guard let start = line.start,
                   let path = directories[ProcessID(pid: line.pid, start: start)] else { return nil }
             if let exact = byDirectory[path] { return exact.count == 1 ? exact.first : nil }
@@ -116,7 +123,9 @@ struct ServerLoad: Sendable {
         var shared: [ProcessLine] = []
         guard baseReadings.ramBytes != nil else { return self }
         for line in processes {
-            if let index = owner(of: line) {
+            // A client that changed identity during sampling still
+            // competes for a match, but cannot receive another tree's work.
+            if let index = owner(of: line), sessions[index].acceptsWorkers {
                 matched[index, default: []].append(line)
             } else {
                 shared.append(line)
@@ -135,7 +144,7 @@ struct ServerLoad: Sendable {
             // These lines were verified individually. An unreadable sibling
             // belongs to its previous client, or to the shared remainder.
             let incomplete = lines.contains { $0.cpuPercent == nil }
-            issues.subtract([.changed, .unreadable])
+            issues.subtract([.changed, .unreadable, .missingWorker])
             if !incomplete { issues.remove(.directOnly) }
             let share = Readings(ramBytes: ram, cpuPercent: baseReadings.cpuPercent.map { _ in cpu },
                                  partialCPU: baseReadings.cpuPercent == nil || incomplete, issues: issues)

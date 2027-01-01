@@ -107,15 +107,15 @@ struct Render {
             let dockerDetails = InspectorView(session: docker, snapshot: local, metric: .cpu, art: artwork,
                                               still: true, close: {}, step: { _ in })
             try save(dockerDetails, name: "docker-detail", scale: scale, size: InspectorView.size(demo: false))
-            let orca = Session(id: ProcessID(pid: 50123, start: 1), agent: .codexOrca,
+            let standalone = Session(id: ProcessID(pid: 50123, start: 1), agent: .codexStandalone,
                 name: "example", suffix: "", tint: nil, state: .quiet,
                 readings: Readings(ramBytes: 115 << 20, cpuPercent: 0.1),
                 processes: [ProcessLine(name: "codex", pid: 50123, ramBytes: 115 << 20,
                                         cpuPercent: 0.1, start: details[0].start, folder: "example")])
-            let eleven = Snapshot(capacity: snapshot.capacity, sessions: example.snapshot(count: 10).sessions + [orca])
-            let overflow = InspectorView(session: orca, snapshot: eleven, metric: .ram, art: artwork,
+            let eleven = Snapshot(capacity: snapshot.capacity, sessions: example.snapshot(count: 10).sessions + [standalone])
+            let overflow = InspectorView(session: standalone, snapshot: eleven, metric: .ram, art: artwork,
                                          still: true, close: {}, step: { _ in })
-            try save(overflow, name: "orca-detail", scale: scale, size: InspectorView.size(demo: false))
+            try save(overflow, name: "standalone-detail", scale: scale, size: InspectorView.size(demo: false))
             let server = ProcessLine(name: "codex", pid: 81234, ramBytes: 500 << 20, cpuPercent: 8.1,
                                      start: details[2].start, folder: "/")
             let desktop = Session(id: ProcessID(pid: server.pid, start: 1), agent: .codexDesktop,

@@ -34,7 +34,7 @@ struct Example: Decodable {
         var pets = (sessions + [extraSession]).map(\.session)
         let extras: [(String, Agent, UInt64, Double)] = [
             ("studio", .claude, 88, 2.7), ("garden", .codex, 56, 0.2),
-            ("parser", .claude, 152, 26), ("ocean", .codexOrca, 116, 0.1),
+            ("parser", .claude, 152, 26), ("ocean", .codexStandalone, 116, 0.1),
             ("worker", .codex, 8192, 0.3), ("tools", .claude, 72, 3.5)
         ]
         for (index, item) in extras.enumerated() {

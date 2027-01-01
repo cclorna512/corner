@@ -23,10 +23,13 @@ private final class Display: ObservableObject {
     @Published var showsLabels = !UserDefaults.standard.bool(forKey: hideLabelsKey)
     private(set) var snapshot: Snapshot
     private(set) var readout: PanelReadout?
+    let currentTotals = CurrentTotals()
 
     func receive(_ value: Snapshot, layout: PanelLayout, inspecting: Bool) -> Bool {
         let next = PanelReadout(value, layout: layout)
-        let redraw = inspecting || next != readout
+        let separate = layout.metric == .cpu && !layout.isPill
+        if separate && currentTotals.value != next.totals { currentTotals.value = next.totals }
+        let redraw = inspecting || (separate ? !next.matchesOutsideTotals(readout) : next != readout)
         if redraw { objectWillChange.send() }
         snapshot = value
         readout = next
@@ -91,7 +94,8 @@ private struct LivePanel: View {
     var body: some View {
         PanelView(snapshot: display.snapshot, art: art, metric: $display.metric,
                   demo: display.demo, showsLabels: display.showsLabels,
-                  geometry: geometry.layout, readout: display.readout, panelScale: geometry.scale, motion: geometry.motion,
+                  geometry: geometry.layout, readout: display.readout, currentTotals: display.currentTotals,
+                  panelScale: geometry.scale, motion: geometry.motion,
                   surface: display.surface,
                   drag: display.drag, minimize: minimize, showHidden: showHidden,
                   hidePet: hidePet, swap: swap, inspect: inspect)

@@ -68,6 +68,13 @@ struct PetCaption: View, Equatable {
             lhs.estimate == rhs.estimate && lhs.docker == rhs.docker && lhs.above == rhs.above && lhs.width == rhs.width
     }
 
+    // During a swap or growth the old slot can still be only 68 pt.
+    // Tighten just the separator before the warning arrow, never the units.
+    nonisolated func fittedReading(narrow: Bool) -> String {
+        guard narrow, above, reading.suffix(2).first == " " else { return reading }
+        return String(reading.dropLast(2)) + "\u{2009}" + reading.suffix(1)
+    }
+
     var body: some View {
         let cove = Cove(scheme)
         // A large pet can briefly occupy a much smaller slot during a drag.
@@ -80,7 +87,7 @@ struct PetCaption: View, Equatable {
                 .foregroundStyle(cove.ink)
                 .frame(width: width - 8)
                 .position(x: width / 2, y: 10)
-            PetReading(reading: reading, estimate: estimate, docker: docker)
+            PetReading(reading: fittedReading(narrow: narrow), estimate: estimate, docker: docker)
                 .foregroundStyle(above ? cove.amber : cove.detail)
                 .font(.system(size: 13, weight: above ? .semibold : .regular))
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(narrow ? 0.65 : 0.72)
@@ -209,6 +216,7 @@ private struct PetSlot: View, Equatable {
     let art: Artwork
     let layout: PanelLayout
     let cell: PanelLayout.Cell
+    let dimmed: Bool
     let still: Bool
     let motion: PanelMotion?
     let index: Int
@@ -227,7 +235,7 @@ private struct PetSlot: View, Equatable {
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.session == b.session && a.cell == b.cell && a.index == b.index && a.resolution == b.resolution &&
-            a.still == b.still && a.layout.metric == b.layout.metric &&
+            a.dimmed == b.dimmed && a.still == b.still && a.layout.metric == b.layout.metric &&
             a.layout.showsLabels == b.layout.showsLabels && a.layout.isPill == b.layout.isPill &&
             a.layout.size == b.layout.size && a.motion?.began == b.motion?.began
     }
@@ -242,8 +250,10 @@ private struct PetSlot: View, Equatable {
         let caption = layout.showsLabels && !single ? PetCaption(
             name: session.name, suffix: session.suffix, reading: reading, estimate: session.estimate, docker: session.docker,
             above: above, width: cell.frame.width) : nil
+        // The pill's readings belong to the panel and stay at full contrast.
         let pet = PetBody(session: session, sprite: sprite, caption: caption, layout: layout, cell: cell,
                           still: still, motion: motion, index: index, resolution: resolution)
+            .opacity(dimmed ? 0.45 : 1)
         Button {
             inspect(session.id)
         } label: {
@@ -278,7 +288,7 @@ private struct PetSlot: View, Equatable {
                                 Image(systemName: estimate.symbol).font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(cove.detail).accessibilityLabel(estimate.explanation)
                             }
-                            UsageLine(amount: session.separateTotal ?? session.singleAmount ?? reading, mac: session.mac ?? "—",
+                            UsageLine(amount: session.compactAmount, mac: session.mac ?? "—",
                                       space: layout.totalSpace - (session.separateTotal == nil &&
                                           (session.docker || session.estimate != nil) ? 16 : 0),
                                       above: session.exceedsMac || (session.separateTotal == nil && above))
@@ -330,6 +340,44 @@ private struct MinimizeButton: View {
     }
 }
 
+// Observe machine-wide CPU changes only in the row that displays them.
+@MainActor final class CurrentTotals: ObservableObject {
+    static let fixed = CurrentTotals()
+    @Published var value: PanelTotals?
+}
+
+private struct TotalsRow: View {
+    let layout: PanelLayout
+    let scheme: ColorScheme
+    let metric: Metric
+    let fallback: PanelTotals
+    @ObservedObject var current: CurrentTotals
+
+    var body: some View {
+        let data = current.value ?? fallback
+        let iconSpace = layout.hasHidden || layout.barBelow ? 0 : min(28, max(0, layout.totalSpace - 200))
+        return HStack(spacing: 0) {
+            if iconSpace > 0 {
+                Image(systemName: metric == .ram ? "memorychip" : "cpu")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Cove(scheme).detail)
+                    .frame(width: 22)
+                    .padding(.trailing, 6)
+                    .opacity(max(0, (Double(iconSpace) - 10) / 18))
+                    .frame(width: iconSpace, alignment: .trailing)
+                    .accessibilityHidden(true)
+            }
+            UsageLine(amount: data.amount,
+                      mac: data.mac, space: layout.totalSpace - iconSpace,
+                      above: data.above, centered: layout.barBelow)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(data.help)
+        .help(data.help)
+    }
+}
+
 struct PanelView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var systemScheme
@@ -342,6 +390,7 @@ struct PanelView: View {
     var showsLabels = true
     var geometry: PanelLayout?
     var readout: PanelReadout?
+    var currentTotals: CurrentTotals?
     var panelScale: CGFloat = 1
     var motion: PanelMotion?
     var surface: PanelSurface = .glass
@@ -401,27 +450,9 @@ struct PanelView: View {
     }
 
     private func total(_ layout: PanelLayout) -> some View {
-        let iconSpace = layout.hasHidden || layout.barBelow ? 0 : min(28, max(0, layout.totalSpace - 200))
-        let help = readout?.totalHelp ?? snapshot.totalHelp(metric)
-        return HStack(spacing: 0) {
-            if iconSpace > 0 {
-                Image(systemName: metric == .ram ? "memorychip" : "cpu")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Cove(scheme).detail)
-                    .frame(width: 22)
-                    .padding(.trailing, 6)
-                    .opacity(max(0, (Double(iconSpace) - 10) / 18))
-                    .frame(width: iconSpace, alignment: .trailing)
-                    .accessibilityHidden(true)
-            }
-            UsageLine(amount: readout?.amount ?? snapshot.agentAmount(metric),
-                      mac: snapshot.macAndCapacity(metric), space: layout.totalSpace - iconSpace,
-                      above: metric == .cpu && snapshot.exceedsMacCPU, centered: layout.barBelow)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(help)
-        .help(help)
+        TotalsRow(layout: layout, scheme: scheme, metric: metric,
+                  fallback: readout?.totals ?? PanelTotals(snapshot, metric: metric),
+                  current: metric == .cpu ? currentTotals ?? .fixed : .fixed)
     }
 
     @ViewBuilder private func header(_ layout: PanelLayout) -> some View {
@@ -641,7 +672,7 @@ private struct PetGrid: View, Equatable {
 
     var body: some View {
         let active = drag.flatMap { preview -> PetDrag? in
-            guard preview.isDragging, !preview.outsideGrid, !preview.overDestination,
+            guard preview.showsGridPreview,
                   let source = preview.sourceIndex, layout.cells.indices.contains(source),
                   layout.cells[source].id == preview.sourceID,
                   preview.targetIndex.map(layout.cells.indices.contains) ?? true else { return nil }
@@ -666,18 +697,18 @@ private struct PetGrid: View, Equatable {
                 let point = layout.isPill ? CGPoint(x: layout.size.width / 2, y: layout.size.height / 2)
                     : layout.center(slotIndex)
                 PetSlot(session: session, art: art, layout: layout, cell: cell,
+                        dimmed: drag?.isDragging == true && drag?.sourceID == session.id && active == nil,
                         still: still, motion: active == nil ? motion : nil, index: index,
                         resolution: resolution, inspect: inspect)
                     .equatable()
                     .contextMenu { petActions(index) }
                     .accessibilityActions { petActions(index) }
-                    .opacity(drag?.isDragging == true && drag?.sourceID == session.id && active == nil ? 0.45 : 1)
                     .shadow(color: .black.opacity(lifted ? 0.25 : 0), radius: 5, y: 3)
                     .animation(animation, value: previewIndex)
                     .position(point)
                     .offset(x: lifted ? active?.previewX ?? 0 : 0)
                     .animation(animation, value: lifted ? active?.guidedTarget : nil)
-                    .offset(y: lifted ? active?.offset.height ?? 0 : 0)
+                    .offset(y: lifted ? active?.previewY ?? 0 : 0)
                     .animation(animation, value: slotIndex)
                     .zIndex(lifted ? 1 : 0)
             }

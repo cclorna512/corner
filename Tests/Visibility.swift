@@ -1,6 +1,7 @@
 import Foundation
 
 func testPetVisibility(_ example: Example, art: Artwork) {
+    testVerifiedServerAppearance()
     let full = example.snapshot(count: 12)
     let ids = full.sessions.map(\.id)
     check(full.visible.map(\.id) == Array(ids.prefix(10)) && full.hidden.map(\.id) == Array(ids.suffix(2)),
@@ -105,4 +106,66 @@ func testPetVisibility(_ example: Example, art: Artwork) {
     single.setHidden(false, for: ids[0])
     check(single.layout(art: art).isPill && single.hiddenCount == 0, "last restoration removes chip")
     print("PASS 4096 hidden sets, promotion, restore, swaps, readings, exits, PID reuse and all-hidden controls")
+}
+
+private func testVerifiedServerAppearance() {
+    let path = FileManager.default.homeDirectoryForCurrentUser.path +
+        "/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex"
+    let second = UInt64((1 / MachClock.secondsPerTick).rounded())
+    let host = fakeRow(2, 1, tty: false, start: 1)
+    let servers = (3...13).map { fakeRow(Int32($0), 2, tty: false, start: UInt64($0), name: "codex") }
+    for missing in [0, 1] {
+        let f = FakeProcesses()
+        f.processes = [host] + servers.prefix(2)
+        f.directories = [:]
+        for s in servers {
+            f.paths[s.id.pid] = path
+            f.desktopThreads[s.id] = 1
+            f.counters[Int(s.id.pid)] = fakeUsage(0, ram: UInt64(s.id.pid), start: s.id.start)
+        }
+        var sampler = Sampler(source: f, uid: 501, monitor: 99)
+        var tick = second
+        var panel = sampler.poll(clock: { tick })
+        func read(miss: Int? = nil) {
+            let pid = miss.map { servers[$0].id.pid }
+            f.readPath = { current, path in current == pid ? nil : path }
+            tick += second
+            panel = sampler.poll(clock: { tick }).keepingOrder(of: panel)
+            check(Set(panel.sessions.map(\.label)).count == panel.sessions.count &&
+                  Set(panel.visible.compactMap(\.tint)).count == panel.visible.count, "L151 distinct names and colors")
+        }
+        let original = panel.sessions
+        let id = original[missing].id
+        panel.setHidden(true, for: id)
+        read(miss: missing)
+        check(panel.hiddenCount == 0 && panel.sessions.count == 1, "L151 no phantom pet")
+        read(miss: 1 - missing)
+        read()
+        check(panel.sessions.map(\.label) == original.map(\.label) &&
+              panel.sessions.map(\.tint) == original.map(\.tint) && panel.manuallyHidden == [id],
+              "L151 alternating server gaps retain both identities and Hide")
+        panel.setHidden(false, for: id)
+        f.processes.append(servers[2])
+        read(miss: missing)
+        let newcomer = panel.sessions.last!
+        check(newcomer.label == "codex·3" && newcomer.tint == .mint, "L151 leave room for a verified return")
+        read()
+        check(panel.sessions.map(\.label) == ["codex", "codex·2", "codex·3"] &&
+              panel.sessions.map(\.tint) == [.sky, .coral, .mint], "L151 arrival and return")
+        f.desktopThreads[id] = 0
+        f.processes.append(servers[3])
+        read()
+        check(panel.sessions.last?.label == original[missing].label &&
+              panel.sessions.last?.tint == original[missing].tint, "L151 closure frees the identity immediately")
+        f.desktopThreads[id] = 1
+        f.processes = [host] + servers
+        read()
+        let before = panel.visible
+        read(miss: 0)
+        let promoted = panel.visible.last!
+        check(panel.visible.count == 10 && !before.contains { $0.id == promoted.id }, "L151 full promotion")
+        read()
+        check(panel.visible.count == 10 && panel.visible.map(\.id) == before.map(\.id) &&
+              panel.visible.map(\.tint) == before.map(\.tint), "L151 preserve the other nine colors")
+    }
 }

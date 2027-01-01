@@ -345,6 +345,9 @@ private func testObservedCPUWarnings(_ art: Artwork) {
     let summary = PanelReadout(shared, layout: shared.layout(art: art, metric: .cpu)).pets[0]
     check(summary.separateTotal == "≈1,111.1%*" && summary.reading == "≈1,111.1%* ↑" &&
           summary.detail.contains("699% CPU observed"), "L89 preserve all marks when confirmed CPU alone is high")
+    let caption = PetCaption(name: "", suffix: "", reading: summary.reading, estimate: nil, above: true, width: 68)
+    check(caption.fittedReading(narrow: true) == "≈1,111.1%*\u{2009}↑" &&
+          caption.fittedReading(narrow: false) == summary.reading, "L79 fit the arrow during growth and drag")
     let excluded = Readings(ramBytes: 1, cpuPercent: 0, partialCPU: true, unplacedCPUSeconds: 0.5, issues: [.recovered])
     check(Format.reading(excluded, metric: .cpu) == "0%*" && Format.inspectorWarning(excluded).contains("0.5 CPU s") &&
           !Format.explanation(excluded).contains(Issue.recovered.rawValue),
@@ -428,7 +431,49 @@ private func testReadoutExplanations() {
     print("PASS L98 displayed CPU comparisons and L99 per-metric partial explanations")
 }
 
+// L202. Check the actual string used by the pill. The host and inspector
+// must keep their own reading even when the panel total is incomplete.
+private func testCompactTotal(_ art: Artwork) {
+    let capacity = Capacity(physicalMemoryBytes: 16 << 30, activeLogicalCPUs: 8)
+    func pet(_ pid: Int32, _ readings: Readings) -> Session {
+        Session(id: ProcessID(pid: pid, start: 5), agent: .codex, name: "work", suffix: "",
+                tint: .sky, state: .quiet, readings: readings, processes: [])
+    }
+    let host = pet(3, Readings(ramBytes: 3 << 20, cpuPercent: 0.3))
+    let peer = pet(8, Readings(ramBytes: 8 << 20, cpuPercent: 28))
+    let high = pet(4, Readings(ramBytes: 5 << 30, cpuPercent: 580.1))
+    let unavailable = pet(5, Readings(ramBytes: nil, cpuPercent: nil, partialRAM: true, partialCPU: true))
+    for labels in [false, true] {
+        for metric in Metric.allCases {
+            func panel(_ snapshot: Snapshot) -> PanelReadout {
+                PanelReadout(snapshot, layout: snapshot.layout(art: art, metric: metric, showsLabels: labels))
+            }
+            let clean = metric == .cpu ? "0.3%" : "3 MiB"
+            let partial = panel(Snapshot(capacity: capacity, sessions: [host], pendingHandoff: true)).pets[0]
+            check(partial.reading == clean && partial.compactAmount == clean + "*" && partial.separateTotal == nil,
+                  "L202 show incomplete total in place of the complete host amount")
+            let busy = panel(Snapshot(capacity: capacity, sessions: [high], pendingHandoff: true)).pets[0]
+            check(busy.compactAmount == (metric == .cpu ? "580.1%* ↑" : "5.0 GiB* ↑"),
+                  "L202 preserve the high-usage arrow after the asterisk")
+            let absent = panel(Snapshot(capacity: capacity, sessions: [unavailable], pendingHandoff: true)).pets[0]
+            check(absent.compactAmount == "—", "L202 no invented subtotal")
+            let exited = panel(Snapshot(capacity: capacity, sessions: [host])).pets[0]
+            check(exited.compactAmount == clean, "L202 clear immediately on confirmed exit")
+            var pair = Snapshot(capacity: capacity, sessions: [host, peer], pendingHandoff: true)
+            let amount = metric == .cpu ? "28.3%*" : "11 MiB*"
+            check(panel(pair).totals.amount == amount && panel(pair).pets[0].reading == clean,
+                  "L202 separate header retains the warning")
+            pair.setVisibleLimit(1)
+            let limited = panel(pair).pets[0]
+            check(limited.separateTotal == amount && limited.compactAmount == amount && limited.reading == clean,
+                  "L202 hidden peer still contributes to the separate total")
+        }
+    }
+    print("PASS L202 compact CPU and RAM warnings, arrows, missing data and separate totals")
+}
+
 func testPanelReadout(_ art: Artwork) {
+    testCompactTotal(art)
     testObservedCPUWarnings(art)
     testReadoutExplanations()
     let direct = Readings(ramBytes: 1, cpuPercent: 95.6, partialRAM: true, partialCPU: true,
@@ -488,6 +533,22 @@ func testPanelReadout(_ art: Artwork) {
     check(higher.total.cpuPercent == 679 && higher.machine.cpuPercent == 462 &&
           higher.agentAmount(.cpu) == "≈679%" && higher.totalHelp(.cpu).contains("different time windows"),
           "incompatible sample windows are explained without clipping")
+    let cpuLayout = higher.layout(art: art, metric: .cpu)
+    let original = PanelReadout(higher, layout: cpuLayout)
+    for cpu: Double? in [nil, 100, 679, 700] {
+        var next = higher
+        next.machine = MachineUsage(ramBytes: 11 << 30, cpuPercent: cpu)
+        let update = PanelReadout(next, layout: cpuLayout)
+        check(update != original && update.matchesOutsideTotals(original) &&
+              update.totals.amount == next.agentAmount(.cpu) &&
+              update.totals.mac == next.macAndCapacity(.cpu) &&
+              update.totals.help == next.totalHelp(.cpu) && update.totals.above == next.exceedsMacCPU,
+              "L16 independent totals must use one fresh comparison including warning and tooltip")
+    }
+    check(!original.matchesOutsideTotals(nil) &&
+          !PanelReadout(low, layout: cpuLayout).matchesOutsideTotals(original) &&
+          !changed.matchesOutsideTotals(base), "L16 initial, changed pet and Docker indicator still redraw")
+    print("PASS L16 isolated CPU totals, missing Mac reading, warning crossings and pet changes")
     print("PASS Docker visibility, display precision, missing subtotals and independent Mac intervals")
 }
 
@@ -516,9 +577,9 @@ func testSoloPanel(_ art: Artwork) {
                       chip.minY >= grid.top + grid.pillDetails.maxY &&
                       grid.petIndex(at: CGPoint(x: chip.midX, y: chip.midY - grid.top)) == nil,
                       "all chip coordinates respect a left-behind header and native hits")
-                check(summary.separateTotal == readout.amount && summary.separateTotal != summary.reading &&
+                check(summary.separateTotal == readout.totals.amount && summary.separateTotal != summary.reading &&
                       readout.hiddenCount == 1 && (metric == .cpu ||
-                        (summary.reading == "111 MiB" && readout.amount == "218 MiB" && readout.hiddenAmount == "107 MiB")),
+                        (summary.reading == "111 MiB" && readout.totals.amount == "218 MiB" && readout.hiddenAmount == "107 MiB")),
                       "lone visible pet, total and hidden amount stay distinct")
                 for corner in PanelCorner.allCases {
                     let target = corner.region(in: grid.panelSize)

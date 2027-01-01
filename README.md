@@ -4,15 +4,15 @@ Monitor each session as a pet that grows with its RAM or CPU use. Codex is a clo
 
 Runs locally on your Mac. Monitoring is read-only and needs no special permissions.
 
-**12.5 MB** download · **13.4 MB** app<br>
-**65 MiB** median RAM · **1.4%** of one CPU core on average in a [five-hour pre-release test](docs/guide.md#performance)
+**12.7 MB** download · **13.8 MB** app<br>
+**65 MiB** median RAM · **1.4%** of one CPU core on average in a five-hour pre-release test
 
 <p align="center">
   <img src="docs/agent-corner.gif" width="560" alt="Agent Corner demo showing a sleeping crab holding 2.4 GiB of RAM, a sparkle after activity slows, and a cloud using 230% CPU.">
 </p>
 
 <p align="center">
-  <a href="https://github.com/cclorna512/corner/releases"><strong>Download</strong></a> ·
+  <a href="https://github.com/cclorna512/corner/releases/download/v0.2/Agent-Corner-0.2.dmg"><strong>Download for Mac (.dmg)</strong></a> ·
   <a href="docs/guide.md">Guide</a> ·
   <a href="docs/guide.md#build-from-source">Build from source</a>
 </p>
@@ -26,28 +26,32 @@ Runs locally on your Mac. Monitoring is read-only and needs no special permissio
 
 **macOS 14 or later on Apple silicon.**
 
-1. Download and open the [signed and notarized DMG](https://github.com/cclorna512/corner/releases).
-2. Drag **Agent Corner** into **Applications**, then eject the disk image.
+1. Download and open the [signed and notarized DMG](https://github.com/cclorna512/corner/releases/download/v0.2/Agent-Corner-0.2.dmg).
+2. Quit any running copy of Agent Corner. Drag **Agent Corner** into **Applications** and choose **Replace** if prompted. Eject the disk image.
 3. Open **Agent Corner** from Applications. Look for the cloud in the menu bar.
 
 Start a Claude Code or Codex session to see your first pet.
 
 ## How sessions are detected
 
-Agent Corner checks the path of the running program under your account. You can start a session in any project folder.
+Agent Corner checks local processes running under your account. You can start a session in any project folder.
 
-For terminal sessions, it recognizes `claude` and `codex` in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, plus [specific native, Homebrew and npm installations](Sources/Discovery.swift#L109-L134). Adding a folder to `PATH` alone won’t enable detection. [Desktop and editor sessions](session-grouping.md) have separate rules.
+- **Terminal.** Each independent Claude Code or Codex session gets a pet. Agent Corner recognizes standard native, Homebrew and npm installs. In v0.2, a custom install can also work without a symlink if the running executable ends in `/bin/claude` or `/bin/codex`, such as `~/local/bin/claude`.
+- **VS Code and ChatGPT.** Agent Corner recognizes the Claude Code extension in VS Code. For Codex, conversations on the same local server share a pet while the server has an open thread.
+- **Orca and other launchers.** Outside a terminal, standalone Codex needs a recognized release and an open local thread. A temporary thread that leaves no local marker can be missed.
+
+macOS reports the actual executable behind a link. Adding a folder to `PATH` alone won’t enable detection. A launcher that exits early can leave a session undetected, and an unrelated program at a matching terminal path can appear. See [how sessions are grouped](session-grouping.md).
 
 <details>
 <summary>Missing a pet? Create a symlink for a custom installation</summary>
 
-In zsh, set `target` to the full path of the **native executable** named `claude` or `codex`. For example, `~/local/bin/claude` becomes accessible through `~/.local/bin/claude`. Avoid scripts, interpreters and shared launchers.
+Agent Corner checks `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` for links at startup. In zsh, set `target` to the full path of the **native executable** named `claude` or `codex`. For example, `~/tools/claude` becomes accessible through `~/.local/bin/claude`. Avoid scripts, interpreters and shared launchers.
 
 The link can change which program your shell runs. Skip this step if you need to keep using a managed launcher.
 
 ```zsh
 (
-  target="$HOME/local/bin/claude"
+  target="$HOME/tools/claude"
   agent="${target##*/}"
   link="$HOME/.local/bin/$agent"
 

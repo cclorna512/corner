@@ -6,18 +6,18 @@ enum Agent: String, Codable, Sendable {
     case claude = "Claude Code"
     // Only terminal clients (.codex) share the registered terminal daemon.
     case codex = "Codex"
-    case codexOrca = "Codex (Orca)"
+    case codexStandalone = "Codex (standalone)"
     case codexDesktop = "Codex (ChatGPT)"
     case codexVSCode = "Codex (VS Code)"
     case codexShared = "Codex shared"
 
     var species: Species { self == .claude ? .crab : .cloud }
-    var usesThreadMarkers: Bool { self == .codexDesktop || self == .codexVSCode }
+    var requiresMarker: Bool { isGroupedServer || self == .codexStandalone }
+    var isGroupedServer: Bool { self == .codexDesktop || self == .codexVSCode }
     var fallback: String {
         switch self {
         case .claude: "claude"
-        case .codex: "codex"
-        case .codexOrca: "Orca"
+        case .codex, .codexStandalone: "codex"
         case .codexDesktop: "ChatGPT"
         case .codexVSCode: "VS Code"
         case .codexShared: rawValue
@@ -155,6 +155,7 @@ struct ProcessLine: Decodable, Equatable, Sendable {
     var viaGroup: Bool?
     var viaServer: Bool?
     var serverHelper: Bool?
+    var helperUnverified: Bool?
     var startupTicks: UInt64?
 
     func age(at sample: Date) -> String? {
@@ -180,10 +181,13 @@ enum Issue: String, Sendable, Hashable {
     case changed = "The process tree changed during sampling."
     case registration = "Codex server registration unavailable. Its readings are excluded."
     case unmatched = "A previous worker has no unique session match. Its usage is in the shared total."
+    case helper = "A previously verified helper could not be rechecked. Its usage stays with the server."
     case unlisted = "Session verified separately. Retrying the process list."
+    case launcher = "Claude launcher path unavailable. Holding this session for one reading."
     case overflow = "A counter exceeded the supported range."
     case timing = "≈ Worker CPU can arrive late or be missed when several jobs exit together."
     case shortfall = "Worker exit order is unclear. Some CPU may be missing."
+    case missingWorker = "A previously seen worker could not be verified. Its usage may be missing."
     case waiting = "Worker exit timing or CPU transfer is unresolved."
     case baseline = "Waiting for a second CPU sample."
     case reset = "The CPU baseline was reset after a gap or counter change."
@@ -278,6 +282,7 @@ struct Session: Identifiable, Sendable {
     let processes: [ProcessLine]
     var desktopThreads: Int?
     var enteredRecentlyQuiet = false
+    var suffixOnly = false
 
     var label: String { name + suffix }
     static let dockerNote = "Docker client visible. VM and container usage excluded."
@@ -336,9 +341,33 @@ struct Snapshot: Sendable {
     static let sessionLimit = 10
     private(set) var visibleLimit = sessionLimit
     private(set) var manuallyHidden: Set<ProcessID> = []
+    // These keys affect presentation only. A missing pet never occupies a
+    // visible slot, contributes usage or appears in the hidden count.
+    struct ServerOrigin: Equatable, Sendable {
+        let agent: Agent
+        let host: ProcessID?
+    }
+    // Independent terminal clients may be grouped under their launcher for
+    // one poll when both executable lookups fail. No measurements are cached.
+    struct TerminalPeer: Sendable {
+        let row: ProcessRow
+        let launcher: ProcessID
+        let provider: ProcessID
+        let path: String?
+        var hiddenPath: String?
+    }
+    private var peers: [ProcessID: TerminalPeer]
+    private let serverOrigins: [ProcessID: ServerOrigin]
+    private let retryTerminal: Bool
+    private var missingSlots: [(id: ProcessID, index: Int, hidden: Bool, tint: Tint?)] = []
 
     init(capacity: Capacity, sessions: [Session], sampledAt: Date = .now, scanFailed: Bool = false,
-         leftBehind: LeftBehind = LeftBehind(), sharedCodex: ServerLoad? = nil) {
+         leftBehind: LeftBehind = LeftBehind(), sharedCodex: ServerLoad? = nil,
+         pendingHandoff: Bool = false, serverOrigins: [ProcessID: ServerOrigin] = [:],
+         peers: [ProcessID: TerminalPeer] = [:], retryTerminal: Bool = false) {
+        self.retryTerminal = retryTerminal
+        self.peers = peers
+        self.serverOrigins = serverOrigins
         self.capacity = capacity
         self.sessions = sessions
         terminalCount = sessions.lazy.filter { $0.agent == .codex }.count
@@ -351,6 +380,9 @@ struct Snapshot: Sendable {
         self.leftBehind = leftBehind
         var readings = sessions.map(\.readings)
         if let remainder { readings.append(remainder.readings) }
+        if pendingHandoff {
+            readings.append(Readings(ramBytes: nil, cpuPercent: nil, issues: [.changed]))
+        }
         total = .sum(readings, includingUnmatched: remainder != nil)
         assignVisibleColors()
     }
@@ -369,7 +401,7 @@ struct Snapshot: Sendable {
     var firstHidden: ProcessID? { hidden.first?.id }
     var hiddenTotal: Readings { .sum(hidden.map(\.readings)) }
     var isEmpty: Bool { sessions.isEmpty && leftBehind.count == 0 }
-    var pollSeconds: Int { isEmpty ? 5 : 1 }
+    var pollSeconds: Int { isEmpty && serverOrigins.isEmpty && !retryTerminal ? 5 : 1 }
 
     func neighbor(of id: ProcessID, offset: Int) -> ProcessID? {
         let pets = visible
@@ -426,14 +458,54 @@ struct Snapshot: Sendable {
     func keepingOrder(of last: Snapshot) -> Self {
         var copy = self
         copy.visibleLimit = last.visibleLimit
-        guard !last.sessions.isEmpty else { return copy }
+        copy.missingSlots.removeAll()
+        guard !last.sessions.isEmpty || !last.missingSlots.isEmpty else { return copy }
         var incoming = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
         copy.manuallyHidden = last.manuallyHidden.intersection(incoming.keys)
-        copy.sessions = last.sessions.compactMap { previous in
-            guard var fresh = incoming.removeValue(forKey: previous.id) else { return nil }
-            fresh.tint = previous.tint ?? fresh.tint
-            return fresh
+        // Only a missing executable can bridge a single poll. A new owner,
+        // different executable or second miss discards the preference.
+        for (id, peer) in peers {
+            guard let prior = last.peers[id], peer.row == prior.row, peer.launcher == prior.launcher,
+                  peer.provider == prior.provider else { continue }
+            if peer.path == nil, incoming[id] == nil, last.manuallyHidden.contains(id) {
+                copy.peers[id]?.hiddenPath = prior.path
+            } else if let path = peer.path, incoming[id] != nil, prior.hiddenPath == path {
+                copy.manuallyHidden.insert(id)
+            }
         }
+        func sameServer(_ id: ProcessID) -> Bool {
+            guard let origin = serverOrigins[id] else { return false }
+            return origin == last.serverOrigins[id]
+        }
+        // Merge returning IDs with the user's current order. Only the
+        // immediately preceding sample may supply a missed slot.
+        var pending = last.missingSlots[...]
+        var ordered: [Session] = []
+        func restore(before index: Int) {
+            while let slot = pending.first, slot.index <= index {
+                pending.removeFirst()
+                guard sameServer(slot.id), var fresh = incoming.removeValue(forKey: slot.id) else { continue }
+                // A promoted pet's displayed color can differ from the
+                // roster's. Continuously visible pets still get first pick.
+                fresh.tint = slot.tint ?? fresh.tint
+                ordered.append(fresh)
+                if slot.hidden { copy.manuallyHidden.insert(slot.id) }
+            }
+        }
+        for (index, previous) in last.sessions.enumerated() {
+            restore(before: index)
+            guard var fresh = incoming.removeValue(forKey: previous.id) else {
+                if sameServer(previous.id) {
+                    copy.missingSlots.append((previous.id, ordered.count,
+                                              last.manuallyHidden.contains(previous.id), previous.tint))
+                }
+                continue
+            }
+            fresh.tint = previous.tint ?? fresh.tint
+            ordered.append(fresh)
+        }
+        restore(before: last.sessions.count)
+        copy.sessions = ordered
         copy.sessions.append(contentsOf: sessions.filter { incoming[$0.id] != nil })
         copy.assignVisibleColors(preserving: Set(last.visible.map(\.id)))
         return copy
@@ -441,7 +513,7 @@ struct Snapshot: Sendable {
 
     func estimate(for session: Session) -> ServerEstimate? {
         guard session.agent == .codex, session.processes.contains(where: { $0.viaServer == true }) else { return nil }
-        return terminalCount == 1 ? .soleTerminal : .folderMatch
+        return terminalCount == 1 && !session.suffixOnly ? .soleTerminal : .folderMatch
     }
 
     func scope(of session: Session) -> String? {
@@ -455,7 +527,7 @@ struct Snapshot: Sendable {
     func shortScope(of session: Session) -> String? {
         guard session.hasDockerClient || session.hasGroupMatch else { return nil }
         var lines: [String] = []
-        if session.agent.usesThreadMarkers {
+        if session.agent.isGroupedServer {
             lines.append("All sessions on this \(session.agent.fallback) server combined.")
         }
         var estimates: [String] = []
@@ -469,7 +541,7 @@ struct Snapshot: Sendable {
     }
 
     private func ownership(of session: Session) -> String? {
-        if session.agent.usesThreadMarkers, let count = session.desktopThreads {
+        if session.agent.isGroupedServer, let count = session.desktopThreads {
             let markers = count == 1 ? "1 thread marker" : "\(count) thread markers"
             let workers = session.processes.filter { $0.pid != session.id.pid && $0.serverHelper != true }
             let detail: String

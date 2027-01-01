@@ -159,6 +159,12 @@ struct Counters {
     // CPU already measured on vanished workers, awaiting transfer to this
     // specific parent. A busy sibling must never spend another parent's credit.
     private(set) var pending: [ProcessID: UInt64] = [:]
+    // An intermediate reading can still identify the PID of a missing
+    // collector. This is a cross-check only, never an ownership link.
+    private var missingCollectors: [ProcessID: Int32] = [:]
+    // The full interval can be unavailable when a worker changes trees.
+    // This poll's independently verified exits still have an exact amount.
+    private(set) var interruptedExits: UInt64 = 0
     // Direct children that could still transfer CPU, keyed by the collector.
     struct AwaitingChild {
         // A verified shell may have no readable counters. Keep its identity
@@ -171,6 +177,28 @@ struct Counters {
         var evidence: Usage?
         var ambiguous = false
         var earlier: UInt64 = 0
+        // Workers that went missing below this child on the same poll,
+        // each with its saved link, last verified reading and the amount
+        // it added to this reservation.
+        struct Hidden {
+            let parent: ProcessID
+            let floor: Usage
+            var amount: UInt64
+            // Part of the amount: payments this worker itself still
+            // awaited, with the children it awaited them from.
+            var owed: UInt64 = 0
+            var owing: [ProcessID: AwaitingChild] = [:]
+            // Already collected when the branch went missing. Its parent
+            // can only have received it after that parent's last reading.
+            var gone = false
+        }
+        var below: [ProcessID: Hidden] = [:]
+        // The same for this child itself. Included in `held`.
+        var owed: UInt64 = 0
+        var owing: [ProcessID: AwaitingChild] = [:]
+        // Doubt from any source other than whether this child, or a
+        // worker below it, had already collected what it awaited.
+        var otherDoubt = false
     }
     private(set) var outstanding: [ProcessID: [ProcessID: AwaitingChild]] = [:]
 
@@ -457,6 +485,11 @@ struct Counters {
         var fromChildren: UInt64 = 0
     }
     private var partialPaid: [ProcessID: Payment] = [:]
+    fileprivate func unpaidOwnTicks(_ id: ProcessID, now: Usage) -> UInt64? {
+        guard partialPaid[id] == nil, let before = usage[id], !before.exited, !now.exited,
+              now.continues(before) else { return nil }
+        return now.ownDelta(from: before)
+    }
 
     mutating func recordPartial(_ ticks: UInt64, for id: ProcessID, parent: ProcessID?,
                                 fromChild: Bool = false) -> Bool {
@@ -595,6 +628,130 @@ struct Counters {
         return result
     }
 
+    // One interval only. A stranded leaf can have a newer checkpoint
+    // than its last payment. Any difference predates the handoff.
+    private var lateCollectors: [ProcessID: UInt64] = [:]
+
+    // Preserve a live terminal's clock when it receives an exited worker
+    // from an interrupted owner. Only a single verified leaf can transfer
+    // this way. A broken link or a mixed branch still takes the reset.
+    mutating func acceptExitedLeaf(_ id: ProcessID, under parent: ProcessID, from branch: Self,
+                                   point: WorkerPoint) -> Bool {
+        guard !interrupted, branch.interrupted, point.parent == parent, parent.start <= id.start,
+              usage[parent] != nil, usage[id] == nil, branch.trackedIdentities == [id],
+              branch.pending.isEmpty, branch.outstanding.isEmpty,
+              branch.separate.isEmpty, branch.unconfirmedChildren.isEmpty,
+              let before = branch.usage[id], before.startTicks > 0, point.usage.continues(before),
+              point.usage.childUser == before.childUser, point.usage.childSystem == before.childSystem,
+              (branch.partialPaid[id]?.fromChildren ?? 0) == 0,
+              let delta = point.usage.ownDelta(from: before) else { return false }
+        let paid = branch.partialPaid[id]?.ticks ?? 0
+        guard delta >= paid, lateCollectors[parent, default: 0].addChecked(delta - paid) else { return false }
+        // Its whole checkpoint will be deducted at collection. Only the
+        // part not yet paid by the donor is due as recovered seconds.
+        usage[id] = point.usage
+        parents[id] = parent
+        return true
+    }
+
+    // Rejoin independently measured branches without treating either
+    // lifetime as new CPU. If the endpoints differ, reconcile receipts
+    // but do not publish a rate spanning two different intervals.
+    // A branch of exited workers has only lifetimes left to deduct at a
+    // later wait. Its older timestamp cannot stretch any live interval.
+    mutating func join(_ branch: Self, exited: Bool = false) {
+        usage.merge(branch.usage) { _, latest in latest }
+        parents.merge(branch.parents) { _, latest in latest }
+        pending.merge(branch.pending) { _, latest in latest }
+        outstanding.merge(branch.outstanding) { _, latest in latest }
+        partialPaid.merge(branch.partialPaid) { _, latest in latest }
+        separate.merge(branch.separate) { _, latest in latest }
+        unconfirmedChildren.merge(branch.unconfirmedChildren) { _, latest in latest }
+        if interrupted || branch.interrupted || (time != branch.time && !exited) { interrupt() }
+    }
+
+    // A worker measured in another ledger was collected while this one
+    // still awaits its parent. The worker's lifetime arrives inside that
+    // parent's payment, so the measured part joins the parent's
+    // reservation, wherever this ledger holds it. False when the record
+    // is more than one plain reading or there is no such reservation.
+    mutating func reserveCollected(_ worker: ProcessID, from record: Self, under parent: ProcessID) -> Bool {
+        guard record.usage.count == 1, record.pending.isEmpty, record.outstanding.isEmpty,
+              let reading = record.usage[worker], reading.startTicks > 0, let amount = reading.ticks,
+              (record.partialPaid[worker]?.ticks ?? 0) == 0, usage[worker] == nil else { return false }
+        func add(_ balance: inout AwaitingChild, _ child: ProcessID) -> Bool {
+            let timed = balance.evidence?.minimumElapsed != nil
+            if child == parent || balance.below[parent] != nil {
+                guard child != worker, balance.below[worker] == nil,
+                      !timed || balance.held.addChecked(amount) else { return false }
+                balance.below[worker] = AwaitingChild.Hidden(parent: parent, floor: reading, amount: amount, gone: true)
+                balance.ambiguous = true
+                return true
+            }
+            // Or inside what this child, or a worker below it, awaited.
+            for deeper in balance.owing.keys.sorted(by: { ($0.pid, $0.start) < ($1.pid, $1.start) }) {
+                guard var entry = balance.owing[deeper], add(&entry, deeper) else { continue }
+                guard balance.owed.addChecked(amount), !timed || balance.held.addChecked(amount) else { return false }
+                balance.owing[deeper] = entry
+                return true
+            }
+            for id in balance.below.keys.sorted(by: { ($0.pid, $0.start) < ($1.pid, $1.start) }) {
+                guard var hidden = balance.below[id] else { continue }
+                for deeper in hidden.owing.keys.sorted(by: { ($0.pid, $0.start) < ($1.pid, $1.start) }) {
+                    guard var entry = hidden.owing[deeper], add(&entry, deeper) else { continue }
+                    guard hidden.owed.addChecked(amount), hidden.amount.addChecked(amount),
+                          !timed || balance.held.addChecked(amount) else { return false }
+                    hidden.owing[deeper] = entry
+                    balance.below[id] = hidden
+                    return true
+                }
+            }
+            return false
+        }
+        for collector in outstanding.keys.sorted(by: { ($0.pid, $0.start) < ($1.pid, $1.start) }) {
+            for child in (outstanding[collector] ?? [:]).keys.sorted(by: { ($0.pid, $0.start) < ($1.pid, $1.start) }) {
+                guard var balance = outstanding[collector]?[child], add(&balance, child) else { continue }
+                var total = pending[collector] ?? 0
+                guard total.addChecked(amount) else { return false }
+                outstanding[collector]?[child] = balance
+                pending[collector] = total
+                return true
+            }
+        }
+        return false
+    }
+
+    // An enclosing launcher and its other children may never have been
+    // sampled before. Start their counters here. Only the measured branch
+    // can supply a rate for the handoff interval.
+    mutating func enclose(_ sample: TreeSample, checkpoints: [ProcessID: WorkerPoint]) -> Set<ProcessID> {
+        var added = Set<ProcessID>()
+        for (id, current) in sample.usage {
+            separate.removeValue(forKey: id)
+            guard usage[id] == nil, partialPaid[id] == nil, checkpoints[id] == nil,
+                  current.startTicks < time else { continue }
+            usage[id] = current
+            added.insert(id)
+        }
+        // A verified process can lack counters on the last poll before
+        // collection. Its old root had no parent in the old measurement.
+        // Keep the newly verified edge so that the enclosing parent can
+        // deduct the work already seen, even if both child and worker exit.
+        if !sample.verifiedLinks.isEmpty {
+            let attached = sample.tree.members.filter {
+                !sample.tree.detached.contains($0.id) &&
+                    (sample.usage[$0.id] != nil || sample.verifiedLinks.contains($0.id))
+            }
+            let ids = Dictionary(uniqueKeysWithValues: attached.map { ($0.id.pid, $0.id) })
+            for row in attached where sample.verifiedLinks.contains(row.id) && row.id != sample.tree.root.id {
+                guard let parent = ids[row.parent], parent.start <= row.id.start else { continue }
+                separate.removeValue(forKey: row.id)
+                _ = recordPartial(0, for: row.id, parent: parent)
+            }
+        }
+        return added
+    }
+
     private init(time: UInt64, usage: [ProcessID: Usage], parents: [ProcessID: ProcessID]) {
         self.time = time
         self.usage = usage
@@ -671,6 +828,7 @@ struct Counters {
         var transferShortfall = false
         var untimedTicks: UInt64 = 0
         var startupTicks: UInt64 = 0
+        var handoffReceipts: UInt64 = 0
         var startup: Bool { startupTicks > 0 }
         var unplacedSeconds: Double { (Double(untimedTicks) + Double(startupTicks)) * MachClock.secondsPerTick }
         // Only set while reconciling the first clean reading.
@@ -888,12 +1046,15 @@ struct Counters {
 
     mutating func interval(since old: Self, cpus: Int, workers: [ProcessID: WorkerPoint] = [:],
                            collected: Set<ProcessID> = [], exits: [ProcessID: Usage] = [:],
-                           unconfirmed: Set<ProcessID> = [], tree: RootTree? = nil) -> Interval? {
+                           unconfirmed: Set<ProcessID> = [], tree: RootTree? = nil,
+                           handoffTimes: [ProcessID: UInt64] = [:]) -> Interval? {
         guard time > old.time else { return nil }
         var observed: UInt64 = 0
         var unmatched: UInt64 = 0
+        var handoffReceipts: UInt64 = 0
         var latestChild: UInt64 = 0
         var latestExits: UInt64 = 0
+        var exitWork: [ProcessID: UInt64] = [:]
         var due: [ProcessID: UInt64] = [:]
         var final: [ProcessID: UInt64] = [:]
         var earlierWaits: [ProcessID: UInt64] = [:]
@@ -925,9 +1086,140 @@ struct Counters {
                   let prior = old.usage[record.parent] else { return nil }
             return current.excludes(paid, since: prior, otherCPU: 0, otherElapsed: 0) ? nil : record.parent
         })
+        var restored: [ProcessID: (amount: UInt64, children: [ProcessID: AwaitingChild])] = [:]
+        // A hidden worker's reservation can also cover payments it awaited
+        // and workers below it. The only doubt then is what it had
+        // collected unseen. Its verified live return settles that: nothing
+        // had passed through it yet. Returns the whole amount reserved for
+        // the branch when the worker, and every worker below it that is
+        // listed again, is the same live process on its saved link.
+        func returned(_ child: ProcessID, _ balance: AwaitingChild, under parent: ProcessID) -> UInt64? {
+            guard !balance.ambiguous || (!balance.otherDoubt && (!balance.below.isEmpty || balance.owed > 0)),
+                  balance.earlier == 0,
+                  !collected.contains(child), exits[child] == nil,
+                  parents[child] == parent,
+                  let floor = balance.evidence, !floor.exited, floor.startTicks > 0,
+                  floor.startTicks == balance.startTicks, var total = floor.ticks,
+                  let live = usage[child], !live.exited, live.continues(floor),
+                  total.addChecked(balance.owed) else { return nil }
+            // A worker can be measured before the collector returns. Retire its
+            // nested reservation only if that intermediate reading still fits
+            // between the saved and current live counters of the same process.
+            if let prior = old.usage[child] {
+                guard old.usage[parent] == nil, old.priorParent(of: child) == nil,
+                      old.missingCollectors[child] == parent.pid,
+                      old.partialPaid[child] == nil,
+                      balance.owed == 0, balance.owing.isEmpty, !prior.exited,
+                      prior.continues(floor), live.continues(prior) else { return nil }
+            }
+            // A checkpoint may already include children collected during
+            // the interruption. Match the exact reservation before treating
+            // those transfers as part of this live worker's lifetime.
+            if !balance.below.isEmpty, balance.owed == 0, balance.owing.isEmpty,
+               balance.held > 0, balance.held <= total, var paid = floor.ownDelta(from: nil) {
+                let settled = balance.below.allSatisfy { id, hidden in
+                    hidden.parent == child && hidden.gone && hidden.owed == 0 && hidden.owing.isEmpty &&
+                        usage[id] == nil && old.usage[id] == nil && paid.addChecked(hidden.amount)
+                }
+                if settled, paid == balance.held { return paid }
+            }
+            if old.usage[child] != nil && !balance.below.isEmpty { return nil }
+            for (id, hidden) in balance.below {
+                guard hidden.parent == child || balance.below[hidden.parent] != nil,
+                      total.addChecked(hidden.amount) else { return nil }
+                guard let now = usage[id] else { continue }
+                guard !collected.contains(id), exits[id] == nil, old.usage[id] == nil,
+                      parents[id] == hidden.parent, usage[hidden.parent] != nil,
+                      !now.exited, !hidden.floor.exited, !hidden.gone, now.continues(hidden.floor) else { return nil }
+            }
+            return total
+        }
+        // Only the returned workers' own lifetimes are back in usage.
+        // Whatever they awaited, and every worker still missing below
+        // them, is reserved again one level down, under the worker whose
+        // wait will actually collect it. A worker that was already
+        // collected is inside its parent's first reading back. Under a
+        // parent that is still missing it has not arrived anywhere yet,
+        // so it stays in that parent's reservation.
+        func restore(_ child: ProcessID, _ balance: AwaitingChild, timed: Bool) {
+            var back = [child: (owed: balance.owed, owing: balance.owing)]
+            for (id, hidden) in balance.below where usage[id] != nil { back[id] = (hidden.owed, hidden.owing) }
+            let away = balance.below.keys.filter { usage[$0] == nil }
+            for (worker, item) in back {
+                var amount = item.owed
+                var children = item.owing
+                for id in away {
+                    guard let top = balance.below[id], top.parent == worker, !top.gone else { continue }
+                    var entry = AwaitingChild(startTicks: top.floor.startTicks)
+                    var subtotal = top.amount
+                    var stack = [id]
+                    while let next = stack.popLast() {
+                        for deeper in away {
+                            guard let hidden = balance.below[deeper], hidden.parent == next,
+                                  subtotal.addChecked(hidden.amount) else { continue }
+                            entry.below[deeper] = hidden
+                            stack.append(deeper)
+                        }
+                    }
+                    guard amount.addChecked(subtotal) else { continue }
+                    entry.evidence = top.floor
+                    entry.held = timed ? subtotal : 0
+                    entry.owed = top.owed
+                    entry.owing = top.owing
+                    entry.ambiguous = !entry.below.isEmpty || top.owed > 0
+                    children[id] = entry
+                }
+                // A worker it awaited may be back on this same poll.
+                for (id, entry) in children where usage[id] != nil {
+                    guard let total = returned(id, entry, under: worker),
+                          entry.held == total || (!timed && entry.held == 0 && children.count == 1 && amount == total),
+                          total <= amount else { continue }
+                    amount -= total
+                    children[id] = nil
+                    restore(id, entry, timed: timed)
+                }
+                if amount > 0 { restored[worker] = (amount, children) }
+            }
+        }
         for (parent, ticks) in old.pending where usage[parent] != nil {
             var unresolved = old.outstanding[parent] ?? [:]
             var remaining = ticks
+            // A missed lookup can look like an exit. Once the same live
+            // child is measured under the same collector, its lifetime is
+            // back in usage. Cancel only its reservation. Charging final
+            // here would swallow a sibling's wait, and leaving it pending
+            // would deduct the child twice when it eventually exits.
+            for (child, balance) in unresolved where usage[child] != nil {
+                guard let prior = old.usage[parent], prior.startTicks > 0, !prior.exited,
+                      let collector = usage[parent], !collector.exited, collector.continues(prior),
+                      let floor = balance.evidence,
+                      let total = returned(child, balance, under: parent) else { continue }
+                // Without elapsed counters the payment is pooled. Only an
+                // intact balance for one branch identifies its entire share.
+                let sole = floor.minimumElapsed == nil && balance.held == 0 &&
+                    old.outstanding[parent]?.count == 1 && ticks == total
+                guard (balance.held == total || sole), total <= remaining else { continue }
+                remaining -= total
+                unresolved[child] = nil
+                restore(child, balance, timed: floor.minimumElapsed != nil)
+            }
+            // A missing worker that became a separate terminal under
+            // its original launcher is now covered by that terminal's
+            // verified payment. Retire just the identical direct portion
+            // before processing a wait, leaving sibling reservations intact.
+            for (child, balance) in unresolved where old.separate[child] != nil {
+                guard !balance.ambiguous, balance.earlier == 0, balance.below.isEmpty,
+                      balance.owed == 0, let floor = balance.evidence, !floor.exited,
+                      floor.startTicks > 0, floor.startTicks == balance.startTicks,
+                      floor.ticks == balance.held, balance.held > 0, balance.held <= remaining,
+                      let service = old.separate[child], service.parent == parent,
+                      !service.ambiguous, service.startTicks == floor.startTicks,
+                      let paid = service.serviceOwnPaid, paid >= balance.held,
+                      let prior = old.usage[parent], prior.startTicks > 0, !prior.exited,
+                      let collector = usage[parent], !collector.exited, collector.continues(prior) else { continue }
+                remaining -= balance.held
+                unresolved[child] = nil
+            }
             for (child, balance) in unresolved where collected.contains(child) {
                 guard balance.held <= remaining else { return nil }
                 remaining -= balance.held
@@ -963,6 +1255,9 @@ struct Counters {
 
         var collectedBelow: [ProcessID: UInt64] = [:]
         var untimed: UInt64 = 0
+        for amount in old.lateCollectors.values {
+            guard unmatched.addChecked(amount), untimed.addChecked(amount) else { return nil }
+        }
         var startup: UInt64 = 0
         var provisional: [ProcessID: UnconfirmedChild] = [:]
         var unassigned: [ProcessID: UInt64] = [:]
@@ -1116,6 +1411,14 @@ struct Counters {
                 }
                 guard covered.addChecked(extra), observed.addChecked(fresh), latestExits.addChecked(fresh),
                       unmatched.addChecked(extra - fresh), untimed.addChecked(extra - fresh) else { return nil }
+                // A handoff can break the tree's clock without invalidating
+                // this worker's own two readings. Save only unpaid CPU that
+                // fits between the verified reading and the matching exit.
+                if old.interrupted, !old.continuous, old.partialPaid[id]?.ticks == 0,
+                   let read = previous.readTicks, read <= end, end <= time,
+                   Double(extra) <= Double(end - read) * Double(cpus) {
+                    exitWork[id] = extra
+                }
             }
             var branch = id
             var ancestor = transferParent(of: id)
@@ -1127,6 +1430,7 @@ struct Counters {
                 }
                 if usage[parent] != nil {
                     var ambiguous = uncertainCollectors.contains(id)
+                    let uncertain = ambiguous
                     if old.pending[id] != nil {
                         for wait in old.pendingWaits(of: id, checkpoint: workers[id]?.usage) {
                             let receiver = collected.contains(branch) ? usage[parent] : nil
@@ -1171,6 +1475,7 @@ struct Counters {
                         guard due[parent, default: 0].addChecked(covered) else { return nil }
                         let start = workers[branch]?.usage.startTicks ?? old.usage[branch]?.startTicks
                         var balance = open[parent]?[branch] ?? AwaitingChild(startTicks: start)
+                        var itemized = false
                         // The wrapper has yet to transfer the service.
                         // Leave independent jobs at the parent untouched.
                         if let earlier = earlierWaits[id], !balance.earlier.addChecked(earlier) { return nil }
@@ -1180,10 +1485,38 @@ struct Counters {
                             balance.startTicks = exit.startTicks
                         } else if unconfirmed.contains(branch),
                                   let floor = workers[branch]?.usage ?? old.usage[branch],
-                                  floor.minimumElapsed != nil, floor.startTicks == start {
-                            guard balance.held.addChecked(covered) else { return nil }
-                            balance.evidence = floor
+                                  floor.startTicks == start {
+                            // Itemize each part only when it is exactly the
+                            // worker's last reading plus what it awaited.
+                            // Anything else stays unresolved.
+                            let owed = old.pending[id] ?? 0
+                            var exact = false
+                            let own = workers[id]?.usage ?? previous
+                            if covered > 0, let own, own.startTicks > 0, var sum = own.ticks, sum.addChecked(owed) {
+                                exact = sum == covered
+                            }
+                            if floor.minimumElapsed != nil {
+                                guard balance.held.addChecked(covered) else { return nil }
+                                balance.evidence = floor
+                            } else if id == branch, exact, balance.held == 0 {
+                                // Enough to recognize a live return, never
+                                // grounds to reserve a wait receipt.
+                                balance.evidence = floor
+                            }
+                            if exact, id == branch {
+                                if owed > 0 {
+                                    balance.owed = owed
+                                    balance.owing = old.outstanding[id] ?? [:]
+                                    itemized = !uncertain
+                                }
+                            } else if exact, let own, let link = transferParent(of: id) {
+                                balance.below[id] = AwaitingChild.Hidden(parent: link, floor: own, amount: covered, owed: owed,
+                                                                         owing: old.outstanding[id] ?? [:],
+                                                                         gone: collected.contains(id))
+                                itemized = !uncertain
+                            }
                         }
+                        if ambiguous && !itemized { balance.otherDoubt = true }
                         balance.ambiguous = balance.ambiguous || ambiguous
                         open[parent, default: [:]][branch] = balance
                     }
@@ -1219,6 +1552,24 @@ struct Counters {
             if previous == nil && item.startTicks < old.time &&
                !confirmsBirth(id, since: old, rechecked: rechecked[id], point: workers[id]) {
                 guard bornDuringList(id, since: old) || firstLeaf(id, since: old, workers: workers) else {
+                    // The parent's older counters are unknown. Its current
+                    // reading cannot include a child still waiting at this
+                    // endpoint. Keep only those exact, verified exit payments.
+                    if old.interrupted, let children = open[id] {
+                        var waits: [ProcessID: AwaitingChild] = [:]
+                        var amount: UInt64 = 0
+                        for (child, balance) in children {
+                            guard let exit = exits[child], exit.exited, exit.startTicks == balance.startTicks,
+                                  old.partialPaid[child]?.parent == id, old.usage[child]?.startTicks == exit.startTicks,
+                                  balance.held > 0, balance.held == exit.ticks, !balance.ambiguous else { continue }
+                            guard amount.addChecked(balance.held) else { return nil }
+                            waits[child] = balance
+                        }
+                        if amount > 0 {
+                            remaining[id] = amount
+                            open[id] = waits
+                        }
+                    }
                     valid = false
                     continue
                 }
@@ -1282,9 +1633,22 @@ struct Counters {
                             held = limit
                             open[id]?[child]?.held = held
                             open[id]?[child]?.ambiguous = true
+                            open[id]?[child]?.otherDoubt = true
                         }
                         open[id]?[child]?.evidence = exit
                         guard reserved.addChecked(held) else { return nil }
+                    } else if balance.owed > 0, !balance.otherDoubt,
+                              let previous, item.continues(previous),
+                              let floor = balance.evidence, !floor.exited, floor.startTicks > 0,
+                              balance.owing.contains(where: { worker, payment in
+                                  guard payment.held > 0, let prior = payment.evidence, !prior.exited,
+                                        let live = usage[worker], !live.exited, live.continues(prior) else { return false }
+                                  return tree?.members.contains { $0.id == worker && $0.parent == child.pid } == true
+                              }) {
+                        // A still-live worker names this absent collector as
+                        // its parent. The collector cannot have exited into
+                        // this receipt. Retain its branch for its real wait.
+                        guard reserved.addChecked(balance.held) else { return nil }
                     } else if let previous, let floor = balance.evidence, floor.minimumElapsed != nil,
                               item.excludes(floor, since: previous, otherCPU: comparable ? lower.cpu : 0,
                                             otherElapsed: comparable ? lower.elapsed : 0) {
@@ -1308,6 +1672,7 @@ struct Counters {
                         }
                         open[id]?[child]?.held = 0
                         open[id]?[child]?.evidence = nil
+                        open[id]?[child]?.below = [:]
                         shortfall = true
                     }
                 }
@@ -1326,9 +1691,16 @@ struct Counters {
                 }
                 let excess = credit - used - excluded
                 guard unmatched.addChecked(excess) else { return nil }
+                // On a mixed-clock handoff, reserve only the remainder after
+                // all previous work was deducted on a real, fresh collector.
+                if handoffTimes[id] != nil, previous != nil, !uncertainCollectors.contains(id) {
+                    guard handoffReceipts.addChecked(excess) else { return nil }
+                }
                 // Keep earlier service work out of the current percentage.
                 // A simultaneous independent job can still contribute.
-                let carried = min(excess, earlierWaits[id] ?? 0)
+                // A late leaf can also have run after its checkpoint.
+                // Its collector's surplus has no reliable start time.
+                let carried = old.lateCollectors[id] != nil ? excess : min(excess, earlierWaits[id] ?? 0)
                 guard untimed.addChecked(carried) else { return nil }
                 if excess > 0, let endpoint = old.partialEndpoint {
                     // Limit each collector independently. A recent wait on
@@ -1347,10 +1719,28 @@ struct Counters {
                 }
             }
         }
+        for (worker, item) in restored {
+            guard remaining[worker, default: 0].addChecked(item.amount) else { return nil }
+            open[worker, default: [:]].merge(item.children) { current, _ in current }
+        }
         // Keep transfer balances across a display gap even when the CPU rate
         // must reset. A later wait must not resurrect already observed work.
         pending = remaining
+        if !remaining.isEmpty, let tree {
+            for row in tree.members where row.id != tree.root.id && usage[row.id] != nil &&
+                parents[row.id] == nil && row.parent > 1 {
+                missingCollectors[row.id] = row.parent
+            }
+        }
         outstanding = open.filter { remaining[$0.key] != nil }
+        // Only report recovered time if the very same exit is also
+        // reserved against its parent's next wait.
+        for (id, extra) in exitWork {
+            guard let parent = transferParent(of: id), let held = outstanding[parent]?[id],
+                  let exit = exits[id], exit.startTicks == held.startTicks,
+                  exit.ticks == held.held, !held.ambiguous else { continue }
+            guard interruptedExits.addChecked(extra) else { return nil }
+        }
         let elapsed = Double(time - old.time)
         let direct = 100 * Double(observed) / elapsed
         let unknown = 100 * Double(unmatched - untimed) / elapsed
@@ -1362,6 +1752,7 @@ struct Counters {
                         transferShortfall: shortfall,
                         untimedTicks: untimed,
                         startupTicks: startup,
+                        handoffReceipts: handoffReceipts,
                         recovery: old.recovery(observed: observed, unmatched: unmatched, latestChild: latestChild,
                                                latestExits: latestExits))
     }
@@ -1387,9 +1778,9 @@ enum PollCPU {
 }
 
 struct TreeSample {
-    let tree: RootTree
+    var tree: RootTree
     let time: UInt64
-    let usage: [ProcessID: Usage]
+    var usage: [ProcessID: Usage]
     var issues: Set<Issue>
     var collected: Set<ProcessID> = []
     var verifiedLinks: Set<ProcessID> = []
@@ -1397,6 +1788,9 @@ struct TreeSample {
     var unconfirmed: Set<ProcessID> = []
     var listBegan: UInt64?
     var retainedParents: [ProcessID: ProcessID] = [:]
+    var handoffTimes: [ProcessID: UInt64] = [:]
+    var interruptedWorkers: [ProcessID: UInt64] = [:]
+    var newAtHandoff = Set<ProcessID>()
 
     struct Measurement {
         let ramBytes: UInt64?
@@ -1473,11 +1867,14 @@ struct TreeSample {
         } else {
             if let previous {
                 let rate = current?.interval(since: previous, cpus: cpus, workers: workers,
-                                             collected: collected, exits: exits, unconfirmed: reset ? [] : unconfirmed, tree: tree)
+                                             collected: collected, exits: exits, unconfirmed: reset ? [] : unconfirmed, tree: tree,
+                                             handoffTimes: handoffTimes)
                 if !reset, !previous.interrupted, var rate {
                     for index in lines.indices {
                         let id = ProcessID(pid: lines[index].pid, start: lines[index].start ?? 0)
-                        lines[index].cpuPercent = current?.processCPU(id, since: previous)
+                        if !newAtHandoff.contains(id) {
+                            lines[index].cpuPercent = current?.processCPU(id, since: previous)
+                        }
                         // A shared server is split later. Defer only the
                         // startup time tied to a verified live row.
                         if rate.startup, tree.agent == .codexShared, let ticks = current?.startupTicks(for: id) {
@@ -1576,9 +1973,53 @@ struct TreeSample {
                 issues.insert(.recovered)
             }
         }
+        // An interrupted launcher or different per-tree clocks prevent a
+        // combined rate. The continuously measured processes can still
+        // report their own verified CPU since their respective readings.
+        if !reset, !partial, verified, interval == nil, let previous, !handoffTimes.isEmpty {
+            var sum = CPUSum()
+            var direct: [Int: Double] = [:]
+            for i in lines.indices {
+                let id = ProcessID(pid: lines[i].pid, start: lines[i].start ?? 0)
+                guard let began = handoffTimes[id], began < time, !newAtHandoff.contains(id),
+                      let prior = previous.usage[id], let ticks = usage[id]?.ownDelta(from: prior) else { continue }
+                let rate = 100 * Double(ticks) / Double(time - began)
+                direct[i] = rate
+                sum.add(rate)
+            }
+            if !direct.isEmpty, sum.value <= Double(cpus) * 100 {
+                for (i, rate) in direct { lines[i].cpuPercent = rate }
+                interval = Counters.Interval(confirmed: sum.value, uncertain: 0, uncertainSeconds: 0,
+                                             transferShortfall: reconciled?.transferShortfall == true)
+                issues.remove(.reset)
+                issues.insert(.directOnly)
+                if let extra = reconciled?.handoffReceipts, extra > 0 {
+                    unplacedSeconds += Double(extra) * MachClock.secondsPerTick
+                    issues.insert(.recovered)
+                }
+            }
+        }
+        // Across a brief gap only the amount is known. A live direct
+        // worker cannot yet be in a parent's wait receipt. Never backfill
+        // a paid interval or turn this amount into a current rate.
+        if !reset, verified, !partial, let previous, previous.interrupted, reconciled?.recovery == nil {
+            if let final = current?.interruptedExits, final > 0 {
+                unplacedSeconds += Double(final) * MachClock.secondsPerTick
+                issues.insert(.recovered)
+            }
+            for (id, began) in interruptedWorkers where time > began && handoffTimes[id] == nil {
+                let duration = time - began
+                guard Double(duration) * MachClock.secondsPerTick <= 3,
+                      let item = usage[id], let ticks = previous.unpaidOwnTicks(id, now: item),
+                      ticks > 0, Double(ticks) <= Double(duration) * Double(cpus) else { continue }
+                unplacedSeconds += Double(ticks) * MachClock.secondsPerTick
+                issues.insert(.recovered)
+            }
+        }
         if !unconfirmed.isEmpty, let previous, !reset {
             current?.noteUnconfirmed(unconfirmed, previous: previous, readings: usage)
         }
+        if !newAtHandoff.isEmpty { issues.insert(.directOnly) }
         return Measurement(ramBytes: lines.isEmpty || overflow ? nil : bytes, partialRAM: partial,
                            interval: interval, counters: current, lines: lines, issues: issues,
                            unplacedSeconds: unplacedSeconds)

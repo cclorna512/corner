@@ -56,13 +56,13 @@ struct SamplerCost {
         let server = source.codexServer()
         func discover() -> [RootTree] {
             Discovery.trees(rows, uid: getuid(), monitor: getpid(), paths: paths,
-                            server: server, executable: source.executable)
+                            server: server, admit: { _, _ in true }, executable: source.executable)
         }
         let trees = discover()
         try measure("List same-user processes") { _ = source.rows() }
         try measure("Identify trees from fixed process list") { _ = discover() }
         try measure("Check open thread markers") {
-            for tree in trees where tree.agent.usesThreadMarkers { _ = source.desktopThreadCount(tree.root.id) }
+            for tree in trees where tree.agent.requiresMarker { _ = source.desktopThreadCount(tree.root.id) }
         }
         try measure("Read registrations") {
             _ = source.codexServer()

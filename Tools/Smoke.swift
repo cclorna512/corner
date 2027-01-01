@@ -22,10 +22,10 @@ struct Smoke {
         print("Detected \(next.sessions.count) local roots, \(next.leftBehind.count) left behind.")
         guard next.sessions.allSatisfy({ $0.agent != .codexShared }) else { throw CocoaError(.validationMultipleErrors) }
         print("Shared Codex footnote: \(next.sharedFootnote != nil)")
-        for agent in [Agent.claude, .codex, .codexOrca, .codexDesktop, .codexVSCode] {
+        for agent in [Agent.claude, .codex, .codexStandalone, .codexDesktop, .codexVSCode] {
             let sessions = next.sessions.filter { $0.agent == agent }
             print("\(agent.rawValue) roots: \(sessions.count), with RAM: \(sessions.filter { $0.readings.ramBytes != nil }.count), with CPU: \(sessions.filter { $0.readings.cpuPercent != nil }.count)")
-            for session in sessions where agent.usesThreadMarkers {
+            for session in sessions where agent.isGroupedServer {
                 let workers = session.processes.filter { $0.pid != session.id.pid && $0.serverHelper != true }
                 let memory = Readings.sum(workers.map { Readings(ramBytes: $0.ramBytes, cpuPercent: nil) })
                 let workerRAM = workers.isEmpty ? "0 MiB" : Format.reading(memory, metric: .ram)

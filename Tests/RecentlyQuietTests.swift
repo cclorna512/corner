@@ -175,7 +175,7 @@ func testQuietInterruptions() {
 }
 
 func testQuietPresentation(_ art: Artwork) {
-    let agents: [Agent] = [.claude, .codex, .codexOrca, .codexDesktop, .codexVSCode]
+    let agents: [Agent] = [.claude, .codex, .codexStandalone, .codexDesktop, .codexVSCode]
     var roster = Roster()
     func sample(_ t: Int, start: UInt64 = 1) -> [Session] {
         let cpu: Double = (16...21).contains(t) ? 2 : 0

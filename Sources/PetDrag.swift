@@ -18,11 +18,19 @@ struct PetDrag: Equatable {
     let sourceIndex: Int?
     let sourceID: ProcessID
     var fromList: Bool { sourceIndex == nil }
-    private(set) var targetIndex: Int?
+    // Returning to the source and moving over empty space both cancel the
+    // swap, but only the first still has a slot for the lifted caption.
+    private var hoveredIndex: Int?
+    var targetIndex: Int? { hoveredIndex == sourceIndex ? nil : hoveredIndex }
     private(set) var offset = CGSize.zero
     private(set) var isDragging = false
     private(set) var outsideGrid = false
     var overDestination = false
+
+    var showsGridPreview: Bool {
+        guard isDragging, !outsideGrid, !overDestination, let layout, !fromList, !layout.isPill else { return false }
+        return !layout.showsLabels || hoveredIndex != nil
+    }
 
     // In a staggered grid, a straight drag would straddle two pets until
     // release. Guide the artwork sideways without changing pointer hit tests.
@@ -49,6 +57,15 @@ struct PetDrag: Equatable {
             room = min(room, max(0, spacing - occupied - 2))
         }
         return distance + min(room, max(-room, drift))
+    }
+
+    // Constrain only the lifted preview, using the bottom of the whole grid
+    // even between targets. Four-pet rows can have different slot heights.
+    var previewY: CGFloat {
+        guard let layout, layout.showsLabels, !layout.isPill, let sourceIndex,
+              let last = layout.cells.last else { return offset.height }
+        let height = layout.cells[targetIndex ?? sourceIndex].frame.height
+        return min(offset.height, last.frame.maxY - layout.center(sourceIndex).y - height / 2)
     }
 
     init?(snapshot: Snapshot, layout: PanelLayout?, point: CGPoint, hidden: ProcessID? = nil) {
@@ -85,12 +102,11 @@ struct PetDrag: Equatable {
         outsideGrid = !CGRect(x: 0, y: 0, width: layout.size.width,
                               height: layout.size.height + top + bottom).contains(point)
         if outsideGrid {
-            targetIndex = nil
+            hoveredIndex = nil
             return
         }
-        let index = layout.dropIndex(at: CGPoint(x: point.x, y: point.y - top),
-                                     from: sourceIndex, previous: targetIndex)
-        targetIndex = index == sourceIndex ? nil : index
+        hoveredIndex = layout.dropIndex(at: CGPoint(x: point.x, y: point.y - top),
+                                        from: sourceIndex, previous: targetIndex)
     }
 
     var action: Action {

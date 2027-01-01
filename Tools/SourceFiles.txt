@@ -66,13 +66,16 @@ Tests/AccountingTests.swift
 Tests/ArrivalRecovery.swift
 Tests/Behavior.swift
 Tests/Benchmark.c
+Tests/ClaudeEvidenceTests.swift
 Tests/CompactMotion.swift
 Tests/DesktopLocks.swift
 Tests/Example.swift
+Tests/HandoffTests.swift
 Tests/PanelControls.swift
 Tests/Probe.c
 Tests/Rearrangement.swift
 Tests/RecentlyQuietTests.swift
+Tests/ServerEvidenceTests.swift
 Tests/Tests.swift
 Tests/Visibility.swift
 Tools/CloudIcon.swift

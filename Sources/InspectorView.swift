@@ -105,6 +105,7 @@ struct InspectorView: View {
                             .fixedSize(horizontal: false, vertical: true).help(session.label)
                         Text(verbatim: "\(session.agent.rawValue)  ·  PID \(session.id.pid)")
                             .foregroundStyle(cove.detail).font(.system(size: 11))
+                            .lineLimit(1).minimumScaleFactor(0.9)
                     }
                     Spacer()
                     control("xmark", "Close inspector", close)

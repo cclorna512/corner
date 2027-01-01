@@ -1,12 +1,12 @@
 import Foundation
 
-private func fakeRow(_ pid: Int32, _ parent: Int32, uid: UInt32 = 501, tty: Bool = true,
+func fakeRow(_ pid: Int32, _ parent: Int32, uid: UInt32 = 501, tty: Bool = true,
                  start: UInt64 = 0, zombie: Bool = false, name: String = "worker") -> ProcessRow {
     ProcessRow(id: ProcessID(pid: pid, start: start), parent: parent, uid: uid,
                terminal: tty, zombie: zombie, name: name)
 }
 
-private func fakeUsage(_ user: UInt64, child: UInt64 = 0, ram: UInt64 = 1024, start: UInt64 = 0) -> Usage {
+func fakeUsage(_ user: UInt64, child: UInt64 = 0, ram: UInt64 = 1024, start: UInt64 = 0) -> Usage {
     Usage(user: user, system: 0, childUser: child, childSystem: 0, footprint: ram, startTicks: start)
 }
 
@@ -17,7 +17,7 @@ private extension TreeSample {
     }
 }
 
-private final class FakeProcesses: ProcessSource {
+final class FakeProcesses: ProcessSource {
     var onRead: ((Int32) -> Void)?
     var processes = [fakeRow(2, 1), fakeRow(3, 2)]
     var counters = [2: fakeUsage(200), 3: fakeUsage(80)]
@@ -25,6 +25,11 @@ private final class FakeProcesses: ProcessSource {
     var failChecks = 0
     var recheck: ((ProcessRow) -> ProcessRow?)?
     var goneFromList = Set<Int32>()
+    // A transient counter error need not mean macOS has reaped the job.
+    var uncollected = Set<Int32>()
+    func collected(_ pid: Int32, startTicks: UInt64) -> Bool {
+        !uncollected.contains(pid) && usage(pid)?.startTicks != startTicks
+    }
     func gone(_ pid: Int32) -> Bool {
         goneFromList.contains(pid) || (row(pid) == nil && usage(pid) == nil)
     }
@@ -64,17 +69,23 @@ private final class FakeProcesses: ProcessSource {
         return counters[Int(pid)]
     }
     var paths: [Int32: String] = [2: "/opt/homebrew/bin/claude"]
-    func executable(_ pid: Int32) -> String? { paths[pid] }
-    var registration: ClaudeSession?
-    func claudeSession(_ id: ProcessID) -> ClaudeSession? { registration }
+    var readPath: ((Int32, String?) -> String?)?
+    func executable(_ pid: Int32) -> String? {
+        if let readPath { return readPath(pid, paths[pid]) }
+        return paths[pid]
+    }
+    var registrations = [ProcessID: ClaudeSession]()
+    func claudeSession(_ id: ProcessID) -> ClaudeSession? { registrations[id] }
     var server: ProcessID?
     func codexServer() -> ProcessID? { server }
     var desktopThreads: [ProcessID: Int] = [:]
+    var readThreadCount: ((ProcessID) -> Int?)?
     var failedMarkers = 0
     var markerReads = 0
     func desktopThreadCount(_ id: ProcessID) -> Int? {
         markerReads += 1
         if failedMarkers > 0 { failedMarkers -= 1; return nil }
+        if let readThreadCount { return readThreadCount(id) }
         return desktopThreads[id]
     }
     var directories: [Int32: String] = [2: "/project/docs", 3: "/project/docs", 6: "/project/docs"]
@@ -294,7 +305,7 @@ private func testSeparateCollectors() {
                   "subtract nested work exactly once, preserve fresh tail across PID reuse")
         }
     }
-    for fault in ["read", "row", "directory", "registration", "exit"] {
+    for fault in ["read", "row", "row and identity", "directory", "registration", "exit"] {
         let f = FakeProcesses()
         let b = fakeRow(3, 1, start: 1)
         f.paths = [2: "/usr/local/bin/codex", 3: "/usr/local/bin/codex", 4: path]
@@ -309,6 +320,9 @@ private func testSeparateCollectors() {
             if t == 51 {
                 switch fault {
                 case "row": f.omitted = 5
+                case "row and identity":
+                    f.omitted = 5
+                    f.recheck = { $0.id.pid == 5 ? nil : $0 }
                 case "read": f.counters[5] = nil
                 case "directory": f.directories[5] = nil
                 case "registration": f.server = nil
@@ -324,7 +338,8 @@ private func testSeparateCollectors() {
                 check(a.readings.ramBytes == 64 && a.readings.partialRAM == missing &&
                       a.readings.partialCPU == missing && a.enteredRecentlyQuiet == !missing,
                       "outage protects the right client without caching RAM, confirmed exit permits a cue")
-                check(result.sessions[1].readings.partialCPU == (fault == "registration"),
+                check(result.sessions[1].readings.partialCPU == (fault == "registration") &&
+                      !result.sessions[1].readings.issues.contains(.missingWorker),
                       "unaffected worker retains its verified reading")
             }
         }
@@ -974,6 +989,22 @@ func testVSCodeCodex() {
     check(idle.sessions.map(\.label) == ["VS Code"] && idle.sessions[0].agent == .codexVSCode &&
           idle.total.ramBytes == 99 << 20 && idle.scope(of: idle.sessions[0])?.contains("No command workers") == true,
           "one server, two markers, helpers counted without editor overhead")
+    for target in [host.id.pid, root.id.pid] {
+        var copy = sampler
+        var prior = idle
+        prior.setHidden(true, for: root.id)
+        var misses = 1
+        fake.readPath = { pid, path in
+            if pid == target && misses > 0 { misses -= 1; return nil }
+            return path
+        }
+        let recovered = copy.poll(clock: { 3100 }).keepingOrder(of: prior)
+        check(recovered.hidden.map(\.id) == [root.id] && recovered.total.ramBytes == idle.total.ramBytes,
+              "L142 guarded retry on either hosted executable")
+        misses = 100
+        check(copy.poll(clock: { 3200 }).sessions.isEmpty, "L142 no hosted server without current path proof")
+        fake.readPath = nil
+    }
     fake.processes.append(python)
     let work = sampler.poll(inspecting: root.id, clock: { 4000 })
     let pet = work.sessions[0]
@@ -1224,11 +1255,17 @@ func testMarkerRecovery() {
     print("PASS ChatGPT and VS Code marker retry, short gap, identity, recovery, expiry and unload")
 }
 
-func testOrca() {
+private let standaloneRelease = FileManager.default.homeDirectoryForCurrentUser.path +
+    "/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex"
+
+private let serverReleaseForTest = FileManager.default.homeDirectoryForCurrentUser.path +
+    "/.codex/packages/app-server-daemon/releases/0.180.0-aarch64-apple-darwin/bin/codex"
+
+func testStandaloneCodex() {
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     let provider = "/Applications/Orca.app/Contents/MacOS/orca-provider-exec"
-    let native = home + "/.codex/packages/standalone/releases/0.180.0-aarch64-apple-darwin/bin/codex"
-    let daemon = native.replacingOccurrences(of: "/standalone/", with: "/app-server-daemon/")
+    let native = standaloneRelease
+    let daemon = serverReleaseForTest
     let paths = Executables()
     let host = fakeRow(2, 1, tty: false, start: 10, name: "orca-provider-exec")
     let codex = fakeRow(3, 2, tty: false, start: 11, name: "codex")
@@ -1236,25 +1273,28 @@ func testOrca() {
     let helper = fakeRow(5, 3, tty: false, start: 12, name: "orca-provider-exec")
     let nested = fakeRow(6, 5, tty: false, start: 13, name: "codex")
     let other = fakeRow(7, 2, tty: false, start: 14, name: "codex")
-    let trees = Discovery.trees([host, codex, child, helper, nested, other], uid: 501, monitor: 99,
-                                paths: paths) { pid in
+    let rows = [host, codex, child, helper, nested, other]
+    check(Discovery.trees(rows, uid: 501, monitor: 99, paths: paths) { _ in native }.isEmpty,
+          "standalone candidates require explicit admission")
+    let trees = Discovery.trees(rows, uid: 501, monitor: 99, paths: paths, admit: { _, _ in true }) { pid in
         switch pid {
         case 2, 5: provider
         case 4: "/usr/bin/node"
         default: native
         }
     }
-    check(trees.map(\.agent) == [.codexOrca, .codexOrca] && trees.map { $0.root.id.pid } == [3, 7],
+    check(trees.map(\.agent) == [.codexStandalone, .codexStandalone] && trees.map { $0.root.id.pid } == [3, 7],
           "one pet per independent Orca Codex process")
     check(trees.flatMap { $0.members.map { $0.id.pid } } == [3, 4, 5, 6, 7], "no host or nested duplicates")
     func identify(_ parent: ProcessRow?, _ path: String, _ launch: String) -> Agent? {
         paths.identify(codex, parent: parent) { $0 == 3 ? path : launch }
     }
-    check(identify(host, native, home + provider) == .codexOrca, "per-user installation")
+    check(identify(host, native, home + provider) == .codexStandalone, "per-user installation")
     check(identify(nil, native, provider) == nil &&
-          identify(host, native, "/tmp" + provider) == nil &&
-          identify(host, native, "/Applications/Orca.app/Contents/MacOS/Orca") == nil,
-          "require verified direct Orca launcher")
+          identify(host, native, "/tmp/other-manager") == .codexStandalone &&
+          identify(host, "/custom/bin/codex", provider) == nil &&
+          identify(host, native.replacingOccurrences(of: "0.180.0", with: "development"), provider) == nil,
+          "standalone candidates require a valid parent and release, independent of launcher name")
     check(identify(host, "/tmp/codex", provider) == nil && identify(host, daemon, provider) == nil &&
           identify(host, "/usr/bin/node", provider) == nil, "reject unrelated workers and background server")
     for invalid in [fakeRow(2, 1, uid: 502, name: host.name), fakeRow(2, 1, zombie: true, name: host.name),
@@ -1264,6 +1304,7 @@ func testOrca() {
 
     let fake = FakeProcesses()
     let server = fakeRow(8, 1, tty: false, name: "codex")
+    fake.desktopThreads[codex.id] = 1
     fake.processes = [host, codex, child, server, fakeRow(9, 8, tty: false)]
     fake.paths = [2: provider, 3: native, 8: daemon, 10: native, 11: native]
     fake.server = server.id
@@ -1274,7 +1315,7 @@ func testOrca() {
                         10: "/projects/docs", 11: "/projects/other"]
     var sampler = Sampler(source: fake, uid: 501, monitor: 99)
     let first = sampler.poll(clock: { 1000 })
-    check(first.sessions.map(\.agent) == [.codexOrca] && first.sessions[0].agent.species == .cloud &&
+    check(first.sessions.map(\.agent) == [.codexStandalone] && first.sessions[0].agent.species == .cloud &&
           first.total.ramBytes == 100 && first.sharedCodex == nil, "Orca alone excludes terminal daemon")
     fake.counters[4] = fakeUsage(20, ram: 30)
     fake.processes.append(fakeRow(10, 1, start: 20))
@@ -1300,14 +1341,286 @@ func testOrca() {
     _ = crowded.poll(clock: { 4000 })
     fake.counters[4] = fakeUsage(40, ram: 30)
     let overflow = crowded.poll(clock: { 5000 })
-    check(overflow.firstHidden == codex.id && overflow.hiddenHelp(.cpu).contains("docs · Codex (Orca) · 2%") &&
+    check(overflow.firstHidden == codex.id && overflow.hiddenHelp(.cpu).contains("docs · Codex (standalone) · 2%") &&
           overflow.hiddenTotal.ramBytes == 100 && overflow.total.ramBytes == 300,
           "hidden Orca name, source and readings")
     fake.processes.removeLast()
     let promoted = crowded.poll(clock: { 6000 }).keepingOrder(of: overflow)
     check(promoted.hiddenCount == 0 && promoted.visible.last?.id == codex.id &&
           promoted.visible.last?.tint != nil && promoted.total.ramBytes == 280, "Orca promotion")
-    print("PASS Orca launch identity, independent workers, terminal-only sharing and eleventh pet")
+    print("PASS standalone Codex under Orca, independent workers, terminal-only sharing and eleventh pet")
+}
+
+func testStandaloneLifecycle() {
+    let fake = FakeProcesses()
+    let host = fakeRow(2, 1, tty: false, start: 10, name: "other-manager")
+    let app = fakeRow(3, 2, tty: false, start: 11, name: "codex")
+    let worker = fakeRow(4, 3, tty: false, start: 12, name: "node")
+    let terminal = fakeRow(5, 3, start: 13, name: "codex")
+    let other = fakeRow(6, 2, tty: false, start: 14, name: "codex")
+    fake.paths = [2: "/Applications/Other.app/Contents/MacOS/Host", 3: standaloneRelease,
+                  5: standaloneRelease, 6: standaloneRelease]
+    fake.counters = [2: fakeUsage(0, ram: 512), 3: fakeUsage(0, ram: 58), 4: fakeUsage(0, ram: 42),
+                     5: fakeUsage(0, ram: 20), 6: fakeUsage(0, ram: 10)]
+    fake.processes = [host, app, worker]
+    let second = UInt64((1 / MachClock.secondsPerTick).rounded())
+    var sampler = Sampler(source: fake, uid: 501, monitor: 99)
+    var now: UInt64 = 0
+    func poll(_ count: Int?) -> Snapshot {
+        fake.desktopThreads[app.id] = count
+        now += second
+        return sampler.poll(clock: { now })
+    }
+    check(poll(nil).isEmpty && fake.markerReads == 2 && poll(0).isEmpty && fake.markerReads == 3,
+          "cold unavailable marker retries once, zero is conclusive")
+    fake.failedMarkers = 1
+    let open = poll(1)
+    check(open.sessions.map(\.id) == [app.id] && open.sessions.first?.name == "docs" &&
+          open.total.ramBytes == 100 && fake.markerReads == 5, "one retry admits only the marked process tree")
+    for _ in 0..<17 { _ = poll(1) }
+    let idle = poll(4)
+    check(idle.sessions.count == 1 && idle.sessions.first?.state == .quiet && idle.total.ramBytes == 100,
+          "multiple open markers are neither activity nor multiple pets")
+    let gap = poll(nil)
+    check(gap.sessions.map(\.id) == [app.id] && gap.sessions[0].readings.issues.contains(.markers) &&
+          gap.sessions[0].readings.ramBytes == nil && gap.sessions[0].readings.cpuPercent == nil &&
+          gap.leftBehind.count == 0, "unavailable marker holds verified identity only")
+    check(poll(1).total.ramBytes == 100 && poll(nil).sessions.count == 1 &&
+          poll(nil).sessions.count == 1 && poll(nil).isEmpty, "recovery restarts three-second marker grace")
+    fake.processes.append(other)
+    fake.desktopThreads[other.id] = 2
+    let two = poll(1)
+    check(two.sessions.map(\.id) == [app.id, other.id] && two.sessions.map(\.label) == ["docs", "docs·2"] &&
+          two.total.ramBytes == 110, "two independent marked processes in the same folder")
+    check(poll(nil).sessions.count == 2 && poll(0).sessions.map(\.id) == [other.id],
+          "closing a thread overrides grace without removing its neighbor")
+    fake.processes = [host, app, worker, terminal]
+    for count in [0, 1, 0] {
+        let prior = poll(count)
+        check(prior.sessions.map(\.id) == [terminal.id] && prior.total.ramBytes == 20 && prior.leftBehind.count == 0,
+              "a late parent marker cannot take an established terminal")
+    }
+    sampler = Sampler(source: fake, uid: 501, monitor: 99)
+    let outer = poll(1)
+    check(outer.sessions.map(\.id) == [app.id] && outer.total.ramBytes == 120,
+          "a marked parent discovered first owns its nested terminal once")
+    for count in [0, 0, 1] {
+        let released = poll(count)
+        check(released.sessions.map(\.id) == [terminal.id] && released.total.ramBytes == 20 &&
+              released.leftBehind.count == 0, "unloading releases a live nested terminal without an orphan")
+    }
+    fake.processes = [host, app, worker]
+    sampler = Sampler(source: fake, uid: 501, monitor: 99)
+    check(poll(1).sessions.map(\.id) == [app.id], "independent launcher with a marker")
+    fake.processes = [fakeRow(3, 1, tty: false, start: 11, name: "codex"), worker]
+    check(poll(1).total.ramBytes == 100, "verified marked tree survives reparenting")
+    now += second * 5
+    let awake = sampler.poll(woke: true, clock: { now })
+    check(awake.sessions.map(\.id) == [app.id] && awake.total.ramBytes == 100 && awake.leftBehind.count == 0,
+          "a fresh marker on wake preserves an already verified reparented root")
+    let closed = poll(0)
+    check(closed.isEmpty && closed.leftBehind.count == 0, "last lock closes after wake without stranding helpers")
+    sampler = Sampler(source: fake, uid: 501, monitor: 99)
+    check(poll(1).isEmpty, "no cold launchd admission")
+    fake.processes = [host, app, worker]
+    _ = poll(1)
+    fake.processes = [host, app, fakeRow(4, 1, tty: false, start: 12, name: "node")]
+    check(poll(1).total.ramBytes == 100 && poll(0).leftBehind.count == 1,
+          "only genuinely detached work survives marker close")
+    fake.processes = [fakeRow(2, 1, start: 10, name: "codex"), app, worker]
+    fake.paths[2] = "/custom/bin/codex"
+    sampler = Sampler(source: fake, uid: 501, monitor: 99)
+    fake.processes.append(fakeRow(6, 2, tty: false, start: 15, name: "helper"))
+    check(poll(0).sessions.map(\.id) == [host.id], "custom terminal starts before child opens its thread")
+    let marked = poll(1)
+    check(marked.sessions.map(\.id) == [app.id] && marked.leftBehind.count == 0 && marked.total.ramBytes == 100,
+          "marked child takes precedence without stranding its own workers")
+    fake.paths[2] = "/Applications/Other.app/Contents/MacOS/Host"
+    fake.processes = [host, app]
+    sampler = Sampler(source: fake, uid: 501, monitor: 99)
+    fake.directories[3] = nil
+    check(poll(1).sessions.first?.name == "codex", "standalone without folder uses CLI fallback")
+    fake.processes[1] = fakeRow(3, 2, tty: false, start: 31, name: "codex")
+    check(poll(1).isEmpty, "PID reuse cannot inherit a marker or its grace")
+    let appBundle = "/Applications/ChatGPT.app/Contents/"
+    let helper = fakeRow(7, 1, tty: false, start: 12, name: "Codex (Aperitif)")
+    let desktop = fakeRow(8, 7, tty: false, start: 13, name: "codex")
+    fake.processes = [host, app, worker, helper, desktop]
+    fake.paths[7] = appBundle + "Frameworks/Codex Framework.framework/Versions/159.0/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)"
+    fake.paths[8] = appBundle + "Resources/codex-cli/bin/codex"
+    fake.counters[8] = fakeUsage(0, ram: 70)
+    fake.desktopThreads[desktop.id] = 4
+    fake.directories[3] = "/project/docs"
+    let concurrent = poll(2)
+    check(concurrent.sessions.map(\.label) == ["docs", "ChatGPT"] && concurrent.total.ramBytes == 170 &&
+          concurrent.sessions[1].desktopThreads == 4 && poll(0).sessions.map(\.id) == [desktop.id],
+          "desktop keeps its combined label and independent marker count")
+    fake.desktopThreads[desktop.id] = 0
+    check(poll(1).sessions.map(\.id) == [app.id], "desktop unload leaves standalone intact")
+    let reads = fake.markerReads
+    fake.processes = [host, app]
+    for invalid in ["/custom/bin/codex", serverReleaseForTest] {
+        fake.paths[3] = invalid
+        check(poll(1).sessions.isEmpty && fake.markerReads == reads,
+              "even a live marker cannot qualify an arbitrary suffix or unregistered daemon")
+    }
+    print("PASS standalone admission, quiet, marker grace, PID reuse, independent roots and reparenting")
+}
+
+func testCustomTerminals() {
+    let paths = Executables()
+    let daemon = serverReleaseForTest
+    let launcher = fakeRow(2, 1, start: 10, name: "claude")
+    let child = fakeRow(3, 2, start: 11, name: "claude")
+    let worker = fakeRow(4, 3, tty: false, start: 12, name: "node")
+    for path in ["/custom/sbin/claude", "/custom/bin/codex-helper", "/custom/claude", "local/bin/claude",
+                 "/custom/../bin/claude", "/Applications/Test.app/Contents/bin/codex", daemon] {
+        check(paths.identify(launcher, parent: nil) { _ in path } == nil, "reject terminal path \(path)")
+    }
+    let second = UInt64((1 / MachClock.secondsPerTick).rounded())
+    for agent in [Agent.claude, .codex] {
+        let path = "/custom/bin/" + agent.fallback
+        let fake = FakeProcesses()
+        fake.processes = [fakeRow(2, 1), fakeRow(3, 1), fakeRow(4, 1, tty: false), fakeRow(5, 1, uid: 502),
+                          fakeRow(6, 1, zombie: true), fakeRow(7, 1)]
+        for pid: Int32 in 2...6 { fake.paths[pid] = path }
+        check(paths.identify(path) == nil && paths.identify(launcher, parent: nil) { _ in path } == agent,
+              "custom executable accepted only through terminal classification")
+        var sampler = Sampler(source: fake, uid: 501, monitor: 99)
+        let independent = sampler.poll(clock: { second })
+        check(independent.sessions.map(\.agent) == [agent, agent] && independent.sessions.map(\.label) == ["docs", "docs·2"] &&
+              independent.sessions.map { $0.id.pid } == [2, 3] && fake.markerReads == 0,
+              "same folder, two terminals, no detached, wrong-user, zombie or unreadable pet")
+    }
+
+    let fake = FakeProcesses()
+    fake.processes = [launcher, child, worker]
+    fake.paths = [2: "/pkg/bin/claude", 3: "/pkg/claude"]
+    fake.counters = [2: fakeUsage(0, ram: 10), 3: fakeUsage(0, ram: 100), 4: fakeUsage(0, ram: 30)]
+    var sampler = Sampler(source: fake, uid: 501, monitor: 99)
+    _ = sampler.poll(clock: { second })
+    fake.counters = [2: fakeUsage(second / 4, ram: 10), 3: fakeUsage(second / 4, ram: 100),
+                     4: fakeUsage(second / 4, ram: 30)]
+    let wrapped = sampler.poll(clock: { second * 2 })
+    check(wrapped.sessions.map(\.id) == [launcher.id] && wrapped.sessions[0].processes.map(\.pid).sorted() == [2, 3, 4] &&
+          wrapped.total.ramBytes == 140 && wrapped.total.cpuPercent == 75, "unrecognized child and workers counted once")
+
+    fake.registrations[child.id] = ClaudeSession(name: "builder", working: true)
+    for time in 3...21 {
+        let registered = sampler.poll(clock: { UInt64(time) * second })
+        check(registered.sessions.map(\.id) == [launcher.id] && registered.sessions[0].label == "builder" &&
+              registered.sessions[0].state == .neutral && registered.total.ramBytes == 140,
+              "a registered direct Claude child supplies the managed launcher's name and busy signal")
+    }
+    let secondChild = fakeRow(5, 2, start: 12, name: "claude")
+    fake.paths[5] = "/pkg/claude"
+    fake.counters[5] = fakeUsage(0, ram: 15)
+    fake.registrations[secondChild.id] = ClaudeSession(name: "reviewer", working: true)
+    fake.processes.append(secondChild)
+    let ambiguous = sampler.poll(clock: { second * 21 })
+    check(ambiguous.sessions.map(\.label) == ["docs"], "ambiguous children clear a borrowed label")
+    for children in [[child, secondChild], [fakeRow(3, 1, start: 11, name: "claude")],
+                     [fakeRow(3, 2, start: 20, name: "claude")]] {
+        fake.processes = [launcher] + children
+        sampler = Sampler(source: fake, uid: 501, monitor: 99)
+        var idle = sampler.poll(clock: { second })
+        for time in 2...19 { idle = sampler.poll(clock: { UInt64(time) * second }) }
+        check(idle.sessions.map(\.label) == ["docs"] && idle.sessions.first?.state == .quiet,
+              "multiple children, siblings and reused PIDs cannot supply a name or work signal")
+    }
+    for delayed in [false, true] {
+        fake.processes = [launcher, child, worker]
+        fake.counters[2] = fakeUsage(0, ram: 10)
+        sampler = Sampler(source: fake, uid: 501, monitor: 99)
+        if delayed {
+            fake.paths[3] = "/pkg/claude"
+            check(sampler.poll(clock: { second }).sessions.map(\.id) == [launcher.id], "initial launcher")
+        }
+        fake.paths[3] = "/opt/homebrew/bin/claude"
+        for time in 2...20 {
+            let known = sampler.poll(clock: { UInt64(time) * second })
+            check(known.sessions.map(\.id) == [child.id] && known.sessions[0].label == "builder" &&
+                  known.sessions[0].state == .neutral && known.total.ramBytes == 130 && known.leftBehind.count == 0,
+                  "recognized child outranks suffix launcher and retains PID-specific name and work signal")
+        }
+        var missed = false
+        fake.readPath = { pid, path in
+            if pid == 3 && !missed { missed = true; return nil }
+            return path
+        }
+        let brief = sampler.poll(clock: { second * 20 + second / 2 })
+        check(missed && brief.sessions.map(\.id) == [child.id], "one missed executable read retains the known child")
+        fake.readPath = nil
+        fake.processes = [fakeRow(3, 1, start: 11, name: "claude"), worker]
+        fake.counters[2] = nil
+        let after = sampler.poll(clock: { second * 21 })
+        check(after.sessions.map(\.id) == [child.id] && after.leftBehind.count == 0 && after.total.ramBytes == 130,
+              "wrapper exit preserves child identity and descendants")
+    }
+    print("PASS custom terminal paths, independent sessions, wrapper ownership and late recognition")
+}
+
+func testCustomCodexWorkers() {
+    let fake = FakeProcesses()
+    let client = fakeRow(2, 1, start: 10, name: "codex")
+    let child = fakeRow(3, 2, start: 11, name: "codex")
+    let server = fakeRow(4, 1, tty: false, start: 12, name: "codex")
+    let worker = fakeRow(6, 4, tty: false, start: 13, name: "rustc")
+    let other = fakeRow(7, 1, start: 14, name: "codex")
+    let daemon = serverReleaseForTest
+    fake.paths = [2: "/custom/bin/codex", 3: "/opt/homebrew/bin/codex", 4: daemon, 7: "/opt/homebrew/bin/codex"]
+    fake.server = server.id
+    fake.counters = [2: fakeUsage(0, ram: 10), 3: fakeUsage(0, ram: 30), 4: fakeUsage(0, ram: 20),
+                     6: fakeUsage(0, ram: 100), 7: fakeUsage(0, ram: 40)]
+    fake.directories = [2: "/tools", 3: "/project", 6: "/project", 7: "/other"]
+    func sample(_ clients: [ProcessRow]) -> Snapshot {
+        fake.processes = clients + [server, worker]
+        var sampler = Sampler(source: fake, uid: 501, monitor: 99)
+        _ = sampler.poll(clock: { 1000 })
+        return sampler.poll(clock: { 2000 })
+    }
+    let unmatched = sample([client])
+    check(unmatched.sessions.map(\.id) == [client.id] && unmatched.sessions[0].readings.ramBytes == 10 &&
+          unmatched.sharedCodex?.readings.ramBytes == 120 && unmatched.total.ramBytes == 130,
+          "sole custom terminal cannot take unrelated workers")
+    let known = sample([client, child, other])
+    check(known.sessions.map(\.id) == [child.id, other.id] && known.sessions.map(\.label) == ["project", "other"] &&
+          known.sessions.map { $0.readings.ramBytes } == [130, 40] && known.total.ramBytes == 190,
+          "recognized child's folder wins over launcher for competing terminals")
+    fake.directories[2] = "/project"
+    let matched = sample([client])
+    check(matched.sessions.first?.readings.ramBytes == 110 && matched.sharedCodex?.readings.ramBytes == 20 &&
+          matched.estimate(for: matched.sessions[0]) == .folderMatch,
+          "custom terminal can receive a uniquely matched worker")
+    let host = fakeRow(8, 1, tty: false, start: 11, name: "orca-provider-exec")
+    let standalone = fakeRow(9, 8, tty: false, start: 13, name: "codex")
+    fake.desktopThreads[standalone.id] = 1
+    fake.paths[8] = "/Applications/Orca.app/Contents/MacOS/orca-provider-exec"
+    fake.paths[9] = standaloneRelease
+    fake.counters[9] = fakeUsage(0, ram: 50)
+    fake.directories[9] = "/project"
+    let mixed = sample([client, host, standalone])
+    check(mixed.sessions.map(\.agent) == [.codex, .codexStandalone] &&
+          mixed.sessions.map { $0.readings.ramBytes } == [110, 50] && mixed.total.ramBytes == 180,
+          "a marked standalone in the same folder never competes for custom terminal workers")
+    fake.directories[7] = "/project"
+    let ambiguous = sample([client, other])
+    check(ambiguous.sessions.map { $0.readings.ramBytes } == [10, 40] && ambiguous.sharedCodex?.readings.ramBytes == 120,
+          "same-folder competition leaves worker shared")
+    var pathReads = 0
+    fake.readPath = { pid, path in
+        guard pid == 2 else { return path }
+        pathReads += 1
+        return pathReads.isMultiple(of: 2) ? "/custom/bin/codex" : "/opt/homebrew/bin/codex"
+    }
+    let changed = sample([client])
+    check(changed.sessions.first?.readings.issues.contains(.changed) == true &&
+          changed.sharedCodex?.readings.ramBytes == 120 && changed.sessions[0].processes.isEmpty,
+          "client changing executable evidence on both attempts cannot receive shared work")
+    fake.readPath = nil
+    fake.paths[2] = daemon
+    check(sample([client]).sessions.isEmpty, "daemon release is never a fallback client even with a terminal")
+    print("PASS custom terminal shared worker matching, ambiguous folders and daemon exclusion")
 }
 
 func testClaudeActivity() throws {
@@ -1335,13 +1648,13 @@ func testClaudeActivity() throws {
     }
     for _ in 0..<18 { _ = poll() }
     check(poll().state == .quiet, "low CPU sleep")
-    source.registration = busy
+    source.registrations[id] = busy
     for _ in 0..<20 {
         let awake = poll()
         check(awake.state == .neutral && awake.readings.cpuPercent == 0 && awake.readings.ramBytes == 1024,
               "verified registration wakes sleeping pet without inventing utilization")
     }
-    source.registration = try read("idle")
+    source.registrations[id] = try read("idle")
     for _ in 0..<15 { check(poll().state == .neutral, "normal quiet timer after busy") }
     check(poll().state == .quiet, "Claude idle period completed")
     print("PASS Claude work signal, quiet timer, unchanged counters and stale metadata")
@@ -2297,7 +2610,78 @@ func testWorkerObservations() {
     print("PASS busy-only checkpoints, direct CPU for exited workers, no duplication and verified boundaries")
 }
 
+private func testUnresolvedWorker() {
+    let second = UInt64((1 / MachClock.secondsPerTick).rounded())
+    let root = fakeRow(2, 1, start: 2)
+    let worker = fakeRow(3, 2, tty: false, start: 3)
+    for mode in ["missing", "exit", "sealed", "reuse", "detach", "observed"] {
+        let source = FakeProcesses()
+        source.processes = [root, worker]
+        var sampler = Sampler(source: source, uid: 501, monitor: 99)
+        var now: UInt64 = 0
+        var work: UInt64 = 0
+        func poll(busy: Bool = false) -> Session {
+            now += second
+            if busy { work += second / 4 }
+            // Leave a small but measurable direct rate on the launcher.
+            source.counters[2] = fakeUsage(now / 2000, ram: 100, start: 2)
+            var usage = fakeUsage(work, ram: 64 << 20, start: 3)
+            usage.exitTicks = 0
+            source.counters[3] = usage
+            if busy {
+                switch mode {
+                case "missing":
+                    source.omitted = 3
+                    source.recheck = { $0.id == worker.id ? nil : $0 }
+                case "exit", "sealed":
+                    source.processes = [root]
+                    source.counters[3] = nil
+                    if mode == "sealed" {
+                        usage.exitTicks = now - second / 2
+                        source.counters[3] = usage
+                    }
+                case "reuse":
+                    source.processes = [root, fakeRow(3, 1, start: 33)]
+                    source.counters[3] = fakeUsage(0, start: 33)
+                case "detach": source.processes = [root, fakeRow(3, 1, tty: false, start: 3)]
+                default: break
+                }
+            }
+            let snapshot = sampler.poll(clock: { now })
+            let pet = snapshot.sessions[0]
+            check(snapshot.total.partialRAM == pet.readings.partialRAM, "L148 total agrees with the pet")
+            return pet
+        }
+        for _ in 0..<20 { _ = poll() }
+        check(poll().state == .quiet, "L148 initially quiet")
+        for _ in 0..<13 {
+            let pet = poll(busy: true)
+            let r = pet.readings
+            if mode == "missing" {
+                check(pet.state == .neutral && r.partialRAM && r.partialCPU && r.ramBytes == 100 &&
+                      pet.processes.map(\.pid) == [2] && Format.reading(r, metric: .ram).hasSuffix("*") &&
+                      Format.inspectorWarning(r).contains(Issue.missingWorker.rawValue) &&
+                      Format.explanation(r).contains(Issue.missingWorker.rawValue),
+                      "L148 uncertain worker cannot support sleep, activity or cached RAM")
+            } else {
+                check(!r.partialRAM && !r.issues.contains(.missingWorker), "L148 no false RAM gap after " + mode)
+            }
+        }
+        if mode == "missing" {
+            source.omitted = nil
+            source.recheck = nil
+            let resumed = poll()
+            check(resumed.readings.ramBytes == (64 << 20) + 100 && !resumed.readings.partialRAM,
+                  "L148 recover the known worker on the first healthy sample")
+        } else if mode == "observed" || mode == "detach" {
+            check(poll(busy: true).state == .active, "L148 confirmed work wakes the pet in " + mode)
+        }
+    }
+    print("PASS L148 unresolved worker, neutral state, RAM warning, recovery, real exit, PID reuse and detachment")
+}
+
 func testQuietWorkers() {
+    testUnresolvedWorker()
     let fake = FakeProcesses()
     fake.counters[2] = fakeUsage(0)
     let ticks = UInt64((1 / MachClock.secondsPerTick).rounded())
@@ -2475,7 +2859,8 @@ func testGroupRecovery() {
     let live = [root, leader, job]
     let trees = Discovery.trees(live, uid: 501, monitor: 99, paths: Executables(), executable: source.executable)
     for vanished in [leader, root, job] {
-        let result = Attribution(trees: trees, rows: live, previous: [:], uid: 501, monitor: 99) { $0 != vanished.id.pid }
+        let result = Attribution(trees: trees, rows: live, previous: [:], uid: 501, monitor: 99,
+                                 stillPresent: { $0 != vanished.id.pid })
         check(result.groupMatches.isEmpty, "no inference after a mid-read identity change")
     }
     for competitor in [false, true] {
@@ -3908,4 +4293,60 @@ func testStartupRouting() {
     verify(mixed.serverNote!.readings, rate: 23.4, excluded: 16 * ms)
     verify(mixed.total, rate: 51.6, excluded: 54 * ms)
     print("PASS L104 matched, unmatched and server startup ownership, rates, warnings and next polls")
+}
+
+func testLiveWaitCancellation() {
+    let parent = fakeRow(2, 1, start: 2)
+    let leaf = fakeRow(3, 2, start: 3)
+    let peer = fakeRow(4, 2, start: 4)
+    func live(_ ticks: UInt64, _ birth: UInt64, child: UInt64 = 0) -> Usage {
+        var value = fakeUsage(ticks, child: child, start: birth)
+        value.childElapsed = 0
+        value.exitTicks = 0
+        value.readTicks = 900
+        return value
+    }
+    let initial = Counters(time: 1000, usage: [parent.id: live(0, 2), leaf.id: live(300, 3),
+                                              peer.id: live(0, 4)], members: [parent, leaf, peer])!
+    var missing = Counters(time: 2000, usage: [parent.id: live(10, 2), peer.id: live(0, 4)],
+                           members: [parent, peer])!
+    _ = missing.interval(since: initial, cpus: 8, unconfirmed: [leaf.id])
+    check(missing.pending[parent.id] == 300, "L187 wait remains while worker unconfirmed")
+    enum Return: CaseIterable { case same, otherParent, reused, changedLifetime, regressed, exited }
+    for kind in Return.allCases {
+        let row = fakeRow(3, kind == .otherParent ? 4 : 2, start: kind == .reused ? 8 : 3)
+        var value = live(kind == .regressed ? 290 : 330, kind == .changedLifetime ? 90 : 3)
+        if kind == .exited { value.exitTicks = 2500 }
+        var back = Counters(time: 3000, usage: [parent.id: live(20, 2), row.id: value, peer.id: live(0, 4)],
+                            members: [parent, row, peer])!
+        _ = back.interval(since: missing, cpus: 8)
+        check(back.pending.isEmpty == (kind == .same), "L187 strict return validation \(kind)")
+        guard kind == .same else { continue }
+        for delayed in [false, true] {
+            var previous = back
+            if delayed {
+                var exit = value
+                exit.exitTicks = 3500
+                var waiting = Counters(time: 4000, usage: [parent.id: live(30, 2)], members: [parent])!
+                _ = waiting.interval(since: previous, cpus: 8, collected: [peer.id], exits: [leaf.id: exit])
+                check(waiting.pending[parent.id] == 330, "L187 genuine wait has one payment")
+                previous = waiting
+            }
+            // The wait includes the entire worker plus 41 ticks from
+            // another job. The next job must also pass through intact.
+            for (index, extra) in [41, 23].enumerated() {
+                let tick = previous.time + 1000
+                let total: UInt64 = index == 0 ? 371 : 394
+                var next = Counters(time: tick, usage: [parent.id: live(tick / 100 - 10, 2, child: total)],
+                                    members: [parent])!
+                let interval = next.interval(since: previous, cpus: 8,
+                                             collected: index == 0 ? [leaf.id, peer.id] : [])
+                check(next.pending.isEmpty && interval?.transferShortfall == false &&
+                      interval?.confirmed == 1 && interval?.uncertain == Double(extra) / 10,
+                      "L187 independent receipts survive worker collection exactly once")
+                previous = next
+            }
+        }
+    }
+    print("PASS L187 verified return, parent change, PID reuse, immediate and delayed independent receipts")
 }

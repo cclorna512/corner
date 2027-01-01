@@ -15,7 +15,7 @@ struct ActivityTracker {
     var enteredRecentlyQuiet: Bool { cue.entered }
 
     mutating func observe(cpu: Double?, confirmed: Double, working: Bool = false, at seconds: Double,
-                          partial: Bool = false, woke: Bool = false) {
+                          partial: Bool = false, incompleteTree: Bool = false, woke: Bool = false) {
         // A partial total can still confirm work, but cannot establish
         // quiet or earn a new cue. Ignore late credit even below 1%.
         let measured = cpu != nil && !woke
@@ -44,7 +44,9 @@ struct ActivityTracker {
             if ordinary == .quiet { ordinary = .neutral }
         } else if partial {
             belowSince = nil
-            if ordinary == .active { ordinary = .neutral }
+            // A missing worker can be busy even while its launcher is idle.
+            // Delayed CPU credit alone does not invalidate existing sleep.
+            if ordinary == .active || incompleteTree { ordinary = .neutral }
         } else if cpu < 1 {
             belowSince = belowSince ?? seconds
             if let belowSince, seconds - belowSince >= 15 { ordinary = .quiet }
@@ -67,6 +69,8 @@ struct Observation {
     var nameUnavailable = false
     var working = false
     var desktopThreads: Int?
+    var suffixOnly = false
+    var acceptsWorkers = true
 }
 
 struct Roster {
@@ -79,19 +83,52 @@ struct Roster {
         var activity = ActivityTracker()
     }
     private var entries: [Entry] = []
+    // An identity may be absent from the readings but still have a verified
+    // server and open thread. Reserve only its appearance for that one poll.
+    private struct Appearance {
+        let name: String
+        let suffix: String
+        let tint: Tint?
+    }
+    private var previousOrigins: [ProcessID: Snapshot.ServerOrigin] = [:]
+    private var reserved: [ProcessID: Appearance] = [:]
 
-    mutating func update(_ observations: [Observation], at seconds: Double, woke: Bool = false) -> [Session] {
+    mutating func update(_ observations: [Observation], at seconds: Double, woke: Bool = false,
+                         serverOrigins: [ProcessID: Snapshot.ServerOrigin] = [:]) -> [Session] {
         let current = Dictionary(uniqueKeysWithValues: observations.map { ($0.id, $0) })
-        entries.removeAll { current[$0.id] == nil }
+        let prior = previousOrigins
+        func sameServer(_ id: ProcessID) -> Bool {
+            guard let origin = serverOrigins[id] else { return false }
+            return origin == prior[id]
+        }
+        var hold: [ProcessID: Appearance] = [:]
+        entries.removeAll { entry in
+            guard current[entry.id] == nil else { return false }
+            if sameServer(entry.id) {
+                hold[entry.id] = Appearance(name: entry.name, suffix: entry.suffix, tint: entry.tint)
+            }
+            return true
+        }
         let retained = Set(entries.map(\.id))
+        var used = Set(entries.compactMap(\.tint))
         for observation in observations where !retained.contains(observation.id) {
             let folder = observation.folder?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let fallback = folder.isEmpty || folder == "/" ? observation.agent.fallback : folder
-            entries.append(Entry(id: observation.id, fallback: fallback))
+            var entry = Entry(id: observation.id, fallback: fallback)
+            if let saved = reserved[entry.id], sameServer(entry.id) {
+                entry.name = saved.name
+                entry.suffix = saved.suffix
+                if entries.count < Snapshot.sessionLimit, let tint = saved.tint, used.insert(tint).inserted {
+                    entry.tint = tint
+                }
+            }
+            entries.append(entry)
         }
+        previousOrigins = serverOrigins
+        reserved = hold
         // Reserve unchanged labels first. A rename must not renumber another
         // pet, move a slot or reset its activity.
-        var labels = Set<String>()
+        var labels = Set(hold.values.map { $0.name + $0.suffix })
         var changed: [Int] = []
         for i in entries.indices {
             guard let observation = current[entries[i].id] else { continue }
@@ -114,23 +151,28 @@ struct Roster {
             }
             entries[i].suffix = suffix
         }
-        var used = Set(entries.compactMap(\.tint))
+        let heldTints = Set(hold.values.compactMap(\.tint))
         var result: [Session] = []
         for i in entries.indices {
             guard let value = current[entries[i].id] else { continue }
             if i < Snapshot.sessionLimit, entries[i].tint == nil {
-                if let tint = Tint.available(for: value.agent, excluding: used) {
+                // A full panel can borrow a reserved color. Never displace a
+                // continuously visible pet when the missing server returns.
+                if let tint = Tint.available(for: value.agent, excluding: used.union(heldTints))
+                    ?? Tint.available(for: value.agent, excluding: used) {
                     entries[i].tint = tint
                     used.insert(tint)
                 }
             }
             entries[i].activity.observe(cpu: value.readings.cpuPercent, confirmed: value.confirmedCPU,
                                         working: value.working, at: seconds,
-                                        partial: value.readings.partialCPU, woke: woke)
+                                        partial: value.readings.partialCPU, incompleteTree: value.readings.partialRAM,
+                                        woke: woke)
             let entry = entries[i]
             result.append(Session(id: entry.id, agent: value.agent, name: entry.name, suffix: entry.suffix,
                 tint: entry.tint, state: entry.activity.state, readings: value.readings, processes: value.processes,
-                desktopThreads: value.desktopThreads, enteredRecentlyQuiet: entry.activity.enteredRecentlyQuiet))
+                desktopThreads: value.desktopThreads, enteredRecentlyQuiet: entry.activity.enteredRecentlyQuiet,
+                suffixOnly: value.suffixOnly))
         }
         return result
     }

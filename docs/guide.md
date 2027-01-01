@@ -2,7 +2,7 @@
 
 [Install Agent Corner](../README.md#installation) · [Build from source](#build-from-source)
 
-Open Agent Corner and look for the **cloud in the menu bar**. There’s no Dock icon. Start a local Claude Code or Codex session. Your first pet should appear within five seconds.
+Open Agent Corner and look for the **cloud in the menu bar**. There’s no Dock icon. Start a local Claude Code or Codex session. Your first pet can take about five seconds to appear.
 
 ## Use the panel
 
@@ -37,13 +37,17 @@ Hover for details on partial (`*`), estimated (`≈`) or unavailable (`—`) rea
 - [✨ Sparkles](recently-quiet.gif) mean local activity has gone quiet. The session may still be waiting for a reply.
 - **Sleeping (zz)** means the session is quiet. It can still hold memory.
 
+Sparkles and sleep reflect the work Agent Corner can see. A background job may still be running after its shell closes.
+
 ### Compare with Activity Monitor
 
 In **RAM** view, click a pet. Match each process ID to a row in Activity Monitor, then compare the **Memory** values. The Mac total is an estimate and can differ from **Memory Used**.
 
 ## Scope and privacy
 
-Codex conversations in ChatGPT or VS Code can share one pet per local server. Agent Corner reads local process data and session names. It never reads prompts or transcripts, sends data over the network or saves activity history.
+Agent Corner tracks local processes. Codex conversations in ChatGPT or VS Code can share one pet per server. If the same server starts another conversation, work still running from the previous one can appear on that pet.
+
+Agent Corner reads local process data and session names. It never reads prompts or transcripts, sends data over the network or saves activity history.
 
 [Session grouping](../session-grouping.md) · [Pet sizing](../sizing.md) · [Measurement limits](verification.md)
 

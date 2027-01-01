@@ -47,8 +47,68 @@ func testPetOrder(_ example: Example) {
     print("PASS pet swap, live refresh, overflow, inspector order, exit, Hide/Show and demo isolation")
 }
 
+private func testPreviewHeight(_ example: Example, art: Artwork) {
+    let pets = [1220, 43].enumerated().map { i, mib in
+        Session(id: ProcessID(pid: Int32(i + 1), start: 1), agent: i == 0 ? .claude : .codex,
+                name: "pet", suffix: "", tint: nil, state: .quiet,
+                readings: Readings(ramBytes: UInt64(mib) << 20, cpuPercent: 0), processes: [])
+    }
+    let pair = Snapshot(capacity: example.snapshot().capacity, sessions: pets)
+    for controls in ControlPosition.allCases {
+        for labels in [true, false] {
+            let layout = pair.layout(art: art, showsLabels: labels, controls: controls)
+            func face(_ slot: Int) -> CGPoint {
+                let c = layout.cells[slot]
+                return CGPoint(x: c.frame.midX, y: c.frame.minY + c.foot - c.lift - c.width / c.aspect / 2)
+            }
+            var drag = PetDrag(snapshot: pair, layout: layout, point: face(0))!
+            drag.move(to: face(1))
+            check(drag.action == .swap(pets[0].id, pets[1].id) && drag.offset.height == face(1).y - face(0).y &&
+                  drag.offset.height > 5 && drag.previewY == (labels ? 0 : drag.offset.height),
+                  "L156 clip only the labelled preview, keep pointer and swap")
+            drag.move(to: CGPoint(x: face(0).x, y: face(1).y))
+            check(drag.action == .cancel && drag.showsGridPreview && drag.previewY == (labels ? 0 : drag.offset.height),
+                  "L156 moving back across a slot boundary keeps the same preview height")
+            let edge = layout.cells[1].frame.maxY
+            let target = CGPoint(x: face(1).x, y: edge - 1.5)
+            drag.move(to: target)
+            check(drag.showsGridPreview && drag.action == .swap(pets[0].id, pets[1].id),
+                  "L161 keep a valid swap visible at the bottom edge")
+            for y in [edge, edge + 1.5] {
+                drag.move(to: CGPoint(x: target.x, y: y))
+                check(!drag.outsideGrid && drag.action == .cancel && drag.showsGridPreview == !labels,
+                      "L161 below the row, restore the labelled pair without stacking captions")
+            }
+            drag.move(to: target)
+            check(drag.showsGridPreview && drag.action == .swap(pets[0].id, pets[1].id),
+                  "L161 re-entering the row resumes the swap")
+            for x in [layout.cells[0].frame.minX - 1.5, layout.cells[1].frame.maxX + 1.5] {
+                drag.move(to: CGPoint(x: x, y: face(1).y))
+                check(!drag.outsideGrid && drag.action == .cancel && drag.showsGridPreview == !labels,
+                      "L167 an empty side margin cannot stack the lifted labels")
+                drag.move(to: face(1))
+                check(drag.showsGridPreview && drag.action == .swap(pets[0].id, pets[1].id),
+                      "L167 returning from a side margin restores the swap")
+            }
+            drag.move(to: CGPoint(x: layout.switchRect.midX, y: layout.switchRect.midY))
+            check(drag.action == .cancel && drag.showsGridPreview == !labels,
+                  "L167 labelled pet rests in its slot over the controls")
+        }
+    }
+    let five = example.snapshot(count: 5)
+    let grid = five.layout(art: art)
+    let seam = grid.cells[1].frame.maxY
+    var drag = PetDrag(snapshot: five, layout: grid, point: grid.center(4))!
+    drag.move(to: CGPoint(x: grid.center(1).x, y: seam + 0.5))
+    let prior = drag.previewY
+    drag.move(to: CGPoint(x: grid.center(1).x, y: seam - 0.5))
+    check(drag.targetIndex == 1 && abs(prior - drag.previewY - 1) < 0.001,
+          "L156 a one-point move across the row seam cannot snap to the upper row")
+}
+
 @MainActor
 func testPetDrag(_ example: Example, art: Artwork) {
+    testPreviewHeight(example, art: art)
     let screen = CGRect(x: 0, y: 0, width: 1280, height: 680)
     let list = CGSize(width: 300, height: 176)
     let grid = CGRect(x: 308, y: 18, width: 954, height: 644)
@@ -181,6 +241,9 @@ func testPetDrag(_ example: Example, art: Artwork) {
     check(single.action == .inspect(one.sessions[0].id), "click a single pet")
     check(PetDrag(snapshot: one, layout: one.layout(art: art), point: CGPoint(x: 160, y: 85)) == nil,
           "pill keeps metric switch")
+    single.move(to: CGPoint(x: 60, y: 95))
+    check(single.isDragging && !single.outsideGrid && !single.showsGridPreview && single.action == .cancel,
+          "L167 a single pet has no swap target and keeps its text stationary")
     single.move(to: CGPoint(x: -55, y: 30))
     check(single.outsideGrid && single.action == .cancel, "leaving a single pet without dropping cancels")
     single.overDestination = true

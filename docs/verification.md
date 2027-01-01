@@ -4,6 +4,8 @@
 
 ## Measurement limits
 
+An asterisk (`*`) marks an incomplete reading. A launcher handing off to a client can briefly trigger it even when the total is complete. If a session becomes unreadable just as your Mac wakes or sampling resumes, the next few readings can omit its RAM or CPU without showing an asterisk.
+
 - A sleeping pet can hold substantial memory. Recently quiet means local activity settled. A remote model may still be working.
 - The agent total counts hidden sessions, shared server overhead and unmatched workers once each. The Mac total uses different counters. A delayed child exit can make a single CPU reading exceed the Mac estimate. Hover for the observed and uncertain portions. Only observed CPU can trigger amber in this comparison, a pet, a hidden row or the hidden total.
 - A process that leaves its launcher before the first sample may be missed. Folder and process group matches are estimates. Docker's virtual machine and activities inside containers are outside the total.

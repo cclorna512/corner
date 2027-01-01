@@ -173,6 +173,7 @@ enum Format {
         if data.approximate && (data.partialRAM || data.partialCPU) {
             return "\(partialNote) ≈\(amount(data.uncertainCPU, metric: .cpu)) CPU timing uncertain."
         }
+        if data.issues.contains(.missingWorker) { return partialNote + " " + Issue.missingWorker.rawValue }
         if data.issues.contains(.directOnly) { return partialNote + " " + Issue.directOnly.rawValue }
         if data.issues.contains(.shortfall) { return partialNote + " " + Issue.shortfall.rawValue }
         if data.issues.contains(.waiting) { return partialNote + " " + Issue.waiting.rawValue }
@@ -378,6 +379,7 @@ struct PetSummary: Equatable, Identifiable {
     let singleAmount: String?
     let exceedsMac: Bool
     var label: String { name + suffix }
+    var compactAmount: String { separateTotal ?? singleAmount ?? reading }
 
     init(_ session: Session, in snapshot: Snapshot, metric: Metric, single: Bool) {
         id = session.id
@@ -396,6 +398,10 @@ struct PetSummary: Equatable, Identifiable {
         exceedsMac = single && metric == .cpu && snapshot.exceedsMacCPU
         if single && !hasOtherCosts && metric == .cpu && !snapshot.missingCPU.isEmpty {
             singleAmount = snapshot.agentAmount(metric)
+        } else if single && !hasOtherCosts && snapshot.total.partial(metric) && !session.readings.partial(metric) {
+            // The only usage line doubles as the total. A missing peer can
+            // make that total incomplete while this pet is fully measured.
+            singleAmount = snapshot.agentAmount(metric) + (above ? " ↑" : "")
         } else {
             singleAmount = exceedsMac && !hasOtherCosts && !reading.hasPrefix("≈") ? "≈" + reading : nil
         }
@@ -414,12 +420,33 @@ struct PetSummary: Equatable, Identifiable {
     }
 }
 
+// Publish both readings, the comparison and its explanation together.
+struct PanelTotals: Equatable {
+    let amount: String
+    let mac: String
+    let above: Bool
+    let help: String
+
+    init(_ snapshot: Snapshot, metric: Metric) {
+        amount = snapshot.agentAmount(metric)
+        mac = snapshot.macAndCapacity(metric)
+        above = metric == .cpu && snapshot.exceedsMacCPU
+        help = snapshot.totalHelp(metric)
+    }
+}
+
 /// Only values consumed by the panel, at the precision users see. The full
 /// snapshot is still replaced every poll for the inspector and metric switch.
 struct PanelReadout: Equatable {
     let pets: [PetSummary]
-    let amount: String
-    let totalHelp: String
+    private(set) var totals: PanelTotals
+    // Compare every other field, including future additions.
+    func matchesOutsideTotals(_ prior: Self?) -> Bool {
+        guard var prior else { return false }
+        prior.totals = totals
+        return self == prior
+    }
+
     let hiddenCount: Int
     let hiddenAmount: String?
     let hiddenHelp: String?
@@ -431,8 +458,7 @@ struct PanelReadout: Equatable {
     init(_ snapshot: Snapshot, layout: PanelLayout) {
         let metric = layout.metric
         pets = snapshot.visible.map { PetSummary($0, in: snapshot, metric: metric, single: layout.isPill) }
-        amount = snapshot.agentAmount(metric)
-        totalHelp = snapshot.totalHelp(metric)
+        totals = PanelTotals(snapshot, metric: metric)
         hiddenCount = snapshot.hiddenCount
         hiddenAmount = hiddenCount == 0 ? nil :
             Format.reading(snapshot.hiddenTotal, metric: metric, above: snapshot.hiddenAbove(metric))
