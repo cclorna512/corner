@@ -34,43 +34,13 @@ Start a Claude Code or Codex session to see your first pet.
 
 ## How sessions are detected
 
-Agent Corner checks local processes running under your account. You can start a session in any project folder.
+Agent Corner checks local processes under your Mac account. You can work in any project folder.
 
-- **Terminal.** Each independent Claude Code or Codex session gets a pet. Agent Corner recognizes standard native, Homebrew and npm installs. In v0.2, a custom install can also work without a symlink if the running executable ends in `/bin/claude` or `/bin/codex`, such as `~/local/bin/claude`.
-- **VS Code and ChatGPT.** Agent Corner recognizes the Claude Code extension in VS Code. For Codex, conversations on the same local server share a pet while the server has an open thread.
-- **Orca and other launchers.** Outside a terminal, standalone Codex needs a recognized release and an open local thread. A temporary thread that leaves no local marker can be missed.
+- **Terminal.** Each independent Claude Code or Codex session gets a pet. Standard installs and custom executables ending in `/bin/claude` or `/bin/codex` usually work without a symlink.
+- **Claude Code in VS Code.** Each independent extension session gets a pet.
+- **Codex in apps.** In ChatGPT, VS Code and other apps, conversations on the same recognized local server share a pet while a thread is open.
 
-macOS reports the actual executable behind a link. Adding a folder to `PATH` alone won’t enable detection. A launcher that exits early can leave a session undetected, and an unrelated program at a matching terminal path can appear. See [how sessions are grouped](session-grouping.md).
-
-<details>
-<summary>Missing a pet? Create a symlink for a custom installation</summary>
-
-Agent Corner checks `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` for links at startup. In zsh, set `target` to the full path of the **native executable** named `claude` or `codex`. For example, `~/tools/claude` becomes accessible through `~/.local/bin/claude`. Avoid scripts, interpreters and shared launchers.
-
-The link can change which program your shell runs. Skip this step if you need to keep using a managed launcher.
-
-```zsh
-(
-  target="$HOME/tools/claude"
-  agent="${target##*/}"
-  link="$HOME/.local/bin/$agent"
-
-  if [[ "$agent" != claude && "$agent" != codex ]]; then
-    echo "Choose a binary named claude or codex."
-  elif [[ -e "$link" || -L "$link" ]]; then
-    echo "Left existing $link untouched."
-  elif [[ ! -f "$target" || ! -x "$target" || -L "$target" ||
-          $(/usr/bin/file -b "$target") != Mach-O*executable* ]]; then
-    echo "Choose the native $agent executable."
-  else
-    mkdir -p "$HOME/.local/bin" && /bin/ln -sv "$target" "$link"
-  fi
-)
-```
-
-**Quit and reopen Agent Corner.** It resolves symlinks at startup. If an update moves the executable, recreate the link. To undo, remove only the symlink you created in `~/.local/bin` and restart Agent Corner.
-
-</details>
+[Missing a pet?](docs/guide.md#missing-a-pet) · [Session grouping](session-grouping.md)
 
 ## License
 

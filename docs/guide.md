@@ -18,6 +18,43 @@ Select **RAM** or **CPU**. Larger pets use more. Click a pet to see its top proc
 
 Click **−** to hide the panel. Choose **Show** from the menu bar cloud to bring it back. Right-click **−** for [themes](agent-corner.png), labels and pet limits.
 
+## Missing a pet?
+
+Give the first pet up to five seconds to appear. If you see **+N**, open it to check for hidden pets.
+
+- **Terminal.** Agent Corner checks the running executable. A path like `~/local/bin/claude` usually works as is. Changing `PATH` alone won’t help. A launcher that exits early can hide a session, and an unrelated program at a matching path can appear.
+- **Codex in apps.** Agent Corner needs to detect an open local thread. Temporary threads can leave no marker. Several conversations may [share a pet](../session-grouping.md).
+
+<details>
+<summary>Optional symlink for a custom terminal install</summary>
+
+For a native executable outside a recognized location, such as `~/tools/claude`, a link in `~/.local/bin` can help. Skip this if you use a managed launcher. The link can change which command your shell runs.
+
+In zsh, set `target` to the full path of the native `claude` or `codex` executable. Avoid scripts and shared launchers.
+
+```zsh
+(
+  target="$HOME/tools/claude"
+  agent="${target##*/}"
+  link="$HOME/.local/bin/$agent"
+
+  if [[ "$target" != /* || ( "$agent" != claude && "$agent" != codex ) ]]; then
+    echo "Use the full path to a binary named claude or codex."
+  elif [[ -e "$link" || -L "$link" ]]; then
+    echo "Left existing $link untouched."
+  elif [[ ! -f "$target" || ! -x "$target" || -L "$target" ||
+          $(/usr/bin/file -b "$target") != Mach-O*executable* ]]; then
+    echo "Choose the native $agent executable."
+  else
+    mkdir -p "$HOME/.local/bin" && /bin/ln -sv "$target" "$link"
+  fi
+)
+```
+
+Quit and reopen Agent Corner so it picks up the link. The example leaves existing links untouched. If an update moves the executable, remove only the link you created, then repeat with the new path.
+
+</details>
+
 ## How to read the numbers
 
 **Example readings for a Mac with 16 GiB of RAM and eight logical cores.** Your numbers will vary.
