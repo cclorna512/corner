@@ -26,9 +26,8 @@ Runs locally on your Mac. Monitoring is read-only and needs no special permissio
 
 **macOS 14 or later on Apple silicon.**
 
-1. Download and open the [signed and notarized DMG](https://github.com/cclorna512/corner/releases/download/v0.2/Agent-Corner-0.2.dmg).
-2. Quit any running copy of Agent Corner. Drag **Agent Corner** into **Applications** and choose **Replace** if prompted. Eject the disk image.
-3. Open **Agent Corner** from Applications. Look for the cloud in the menu bar.
+1. [Download the signed and notarized DMG](https://github.com/cclorna512/corner/releases/download/v0.2/Agent-Corner-0.2.dmg). Open it and drag **Agent Corner** to **Applications**.
+2. Open **Agent Corner** from Applications and look for the **cloud in the menu bar**. If you don’t see it, try hiding another icon to make room.
 
 Start a Claude Code or Codex session to see your first pet.
 

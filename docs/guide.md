@@ -2,7 +2,9 @@
 
 [Install Agent Corner](../README.md#installation) · [Build from source](#build-from-source)
 
-Open Agent Corner and look for the **cloud in the menu bar**. There’s no Dock icon. Start a local Claude Code or Codex session. Your first pet can take about five seconds to appear.
+Look for the **cloud in the menu bar**. If you don’t see it, try hiding another icon to make room. There’s no Dock icon. To bring up the panel or menu, reopen Agent Corner in Finder.
+
+Start a local Claude Code or Codex session. Your first pet can take about five seconds to appear.
 
 ## Use the panel
 
